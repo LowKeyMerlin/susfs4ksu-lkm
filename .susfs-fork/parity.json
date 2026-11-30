@@ -2,13 +2,13 @@
   "about": "Every place the upstream kernel patch calls into SUSFS, and what this module does about it. Sites come from kernel_patches/50_add_susfs_in_gki-*.patch on the stable branches. They are identical on all seven except where a row names a branch. status: implemented, lkm-different (same effect through a hook an LKM can have), ksu-side, not-applicable, declined (considered and deliberately not ported, the note says why), missing (a gap to port, the only status the drift report lists), unreviewed (not checked yet). evidence: static (read from the sources, no test yet) or tested.",
   "reviewed": {
     "level": "hook sites and ABI, plus the kernel_patches commits listed under triaged; older commit contents are not reviewed",
-    "gki-android12-5.10": "784ac9e6",
-    "gki-android13-5.10": "d480b312",
-    "gki-android13-5.15": "c1d1da42",
-    "gki-android14-5.15": "a293ab19",
-    "gki-android14-6.1": "f76b81f2",
-    "gki-android15-6.6": "f98f0822",
-    "gki-android16-6.12": "9b0b13f0"
+    "gki-android12-5.10": "6205b1e5",
+    "gki-android13-5.10": "90863ec5",
+    "gki-android13-5.15": "3bd8b451",
+    "gki-android14-5.15": "8479aeeb",
+    "gki-android14-6.1": "795ea7ab",
+    "gki-android15-6.6": "27dd26e1",
+    "gki-android16-6.12": "936738f9"
   },
   "sites": [
     {"upstream": "block/ioprio.c susfs_is_priority_uid_filtered", "ours": "patch 0004 priority filter (ioprio_get/ioprio_set)", "status": "implemented", "evidence": "tested"},
@@ -94,6 +94,14 @@
     },
     {
       "commit": "KernelSU: Sync with upstream (1508845 and 0f899d9 on 12-5.10 through 3b5162a on 6.12)",
+      "result": "not applicable: touches only kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch, which the module does not apply."
+    },
+    {
+      "commit": "kernel: sus_path: Fix wrong logic for isolated process (54f3b6a on 12-5.10 through 8e3aa89 on 6.12)",
+      "result": "already covered. The kernel patch's susfs_is_uid_allowed_for_sus_path() let every uid from 90000 up (isolated processes) see hidden paths; it now refuses them. Here the sus_path uid filter looks up the uid modulo 100000 in a bitmap that holds only app ids 10000 to 19999, so an isolated uid is never in the set and keeps the gate it had. Nothing to port."
+    },
+    {
+      "commit": "KernelSU: Sync with upstream (6205b1e on 12-5.10 through 936738f on 6.12)",
       "result": "not applicable: touches only kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch, which the module does not apply."
     }
   ],
