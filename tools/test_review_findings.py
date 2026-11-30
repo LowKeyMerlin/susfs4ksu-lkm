@@ -692,16 +692,24 @@ class CreateAbsentPath(unittest.TestCase):
         # last.name lives in the filename, so the name is released after the join.
         self.assertLess(body.group(0).index("create_join_path("), body.group(0).rindex("create_putname(name)"))
 
-    def test_pre_5_12_parentat_returns_the_filename_and_puts_it_on_error(self):
-        # 5.10 answered the int call with a pointer read as an error, and put the name twice.
+    def test_pre_5_15_parentat_returns_the_filename_and_puts_it_on_error(self):
+        # Through 5.14 filename_parentat() returns the filename; read as an int it came out as an error and the
+        # name was put twice. 5.15 is the first tree where it returns an int (verified against fs/namei.c).
         text = strip_comments(read("kernel/susfs_create_vfs.c"))
-        self.assertRegex(text, r"#if LINUX_VERSION_CODE < KERNEL_VERSION\(5, 12, 0\)\s*\n#define CREATE_PARENTAT_PUTS_ON_ERROR 1")
+        self.assertRegex(text, r"#if LINUX_VERSION_CODE < KERNEL_VERSION\(5, 15, 0\)\s*\n#define CREATE_PARENTAT_PUTS_ON_ERROR 1")
         wrap = re.search(r"static __nocfi noinline int create_parentat\(.*?\n\}\n", text, flags=re.S)
         self.assertIsNotNone(wrap)
         self.assertRegex(wrap.group(0), r"struct filename \*ret = \(\(struct filename \*\(\*\)\(")
         self.assertRegex(wrap.group(0), r"IS_ERR\(ret\) \? PTR_ERR\(ret\) : 0")
         absent = re.search(r"susfs_create_vfs_absent_path\(.*?\n\}\n", text, flags=re.S).group(0)
         self.assertRegex(absent, r"if \(!CREATE_PARENTAT_PUTS_ON_ERROR\)\s*\n\s*create_putname\(name\);")
+
+    def test_every_parentat_call_goes_through_the_version_wrapper(self):
+        # The mkdirat takeover once called the pointer directly, which is wrong on every tree before 5.15.
+        text = strip_comments(read("kernel/susfs_create_vfs.c"))
+        self.assertEqual(len(re.findall(r"create_filename_parentat_fn\(", text)), 1)
+        mkdirat = re.search(r"susfs_create_vfs_mkdirat\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertRegex(mkdirat, r"err = create_parentat\(dfd, name, &path, &last, &type\);\s*\n\s*if \(err\) \{\s*\n\s*if \(!CREATE_PARENTAT_PUTS_ON_ERROR\)")
 
     def test_only_a_missing_name_is_asked_about_pending_rules(self):
         text = strip_comments(read("kernel/susfs_create_policy.c"))

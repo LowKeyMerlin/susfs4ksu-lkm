@@ -199,10 +199,11 @@ static int create_join_path(const char *dir, const char *last, size_t last_len,
 	return 0;
 }
 
-/* Before 5.12 filename_parentat() returns the struct filename (an ERR_PTR on failure, after it has put
+/* Through 5.14 filename_parentat() returns the struct filename (an ERR_PTR on failure, after it has put
  * the name itself) instead of an int, and takes no root argument. Read as an int, the pointer came out
- * as an error and the name was put twice. */
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
+ * as an error and the name was put twice. From 5.15 it returns an int and leaves the name to the caller,
+ * the same boundary as filename_lookup() in susfs_create_vfs_putname_after_lookup(). */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
 #define CREATE_PARENTAT_PUTS_ON_ERROR 1
 #else
 #define CREATE_PARENTAT_PUTS_ON_ERROR 0
@@ -273,9 +274,10 @@ long __nocfi noinline susfs_create_vfs_mkdirat(int dfd, const char __user *pathn
 	if (IS_ERR(name))
 		return PTR_ERR(name);
 
-	err = create_filename_parentat_fn(dfd, name, 0, &path, &last, &type, NULL);
+	err = create_parentat(dfd, name, &path, &last, &type);
 	if (err) {
-		create_putname(name);
+		if (!CREATE_PARENTAT_PUTS_ON_ERROR)
+			create_putname(name);
 		return err;
 	}
 	if (type != LAST_NORM) {
