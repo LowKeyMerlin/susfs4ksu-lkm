@@ -816,6 +816,33 @@ class LsmHookScan(unittest.TestCase):
         self.assertRegex(text, r"miss_run < KSU_LSM_EMPTY_RUN_STOP")
 
 
+class UnsignedCounters(unittest.TestCase):
+    """atomic_t is a signed int. A counter that gates a log line or picks a slot wraps negative after
+    about 2^31 hits, and then `<= N` is true forever and `% N` indexes before the array (the kstat
+    UBSAN panic reported upstream in issues #110 and #201). Every such counter is read as unsigned."""
+
+    # patch_memory's cpu_count lives in one ksu_patch_text() call and is compared with the CPU count.
+    LOCAL = {"kernel/patch_memory.c"}
+
+    def test_every_gating_counter_is_read_as_unsigned(self):
+        kernel = os.path.join(SRC, "kernel")
+        for name in sorted(os.listdir(kernel)):
+            rel = "kernel/" + name
+            if not name.endswith(".c") or rel in self.LOCAL:
+                continue
+            text = strip_comments(read(rel))
+            for m in re.finditer(r"atomic_inc_return\(", text):
+                head = text[max(0, m.start() - len("(unsigned int)")):m.start()]
+                self.assertEqual(head, "(unsigned int)", rel + ": atomic_inc_return() read as a signed int")
+
+    def test_the_kstat_slot_is_unsigned(self):
+        text = strip_comments(read("kernel/susfs_kstat.c"))
+        body = re.search(r"static void kstat_note_unlisted\(.*?\n\}\n", text, flags=re.S)
+        self.assertIsNotNone(body)
+        self.assertRegex(body.group(0), r"unsigned int slot;")
+        self.assertRegex(body.group(0), r"slot = \(unsigned int\)atomic_inc_return\(&kstat_unlisted_next\) - 1;")
+
+
 class SusPathInodeReuse(unittest.TestCase):
     """sus_path's identity-fallback match (same dev+ino, a different inode object than the one the
     rule pinned) confirms i_generation, so an inode number reclaimed by a new file in the same

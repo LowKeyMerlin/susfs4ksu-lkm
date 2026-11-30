@@ -300,7 +300,7 @@ static void sus_mount_uniq_add(u64 uid)
     if (pos < n_uniq && sus_mount_uniq[pos] == uid)
         goto out;		/* already recorded (a re-scan, or both mark sites hitting it) */
     if (n_uniq >= SUS_MOUNT_UNIQ_MAX) {
-        if (atomic_inc_return(&n_uniq_full) == 1)
+        if ((unsigned int)atomic_inc_return(&n_uniq_full) == 1u)
             pr_warn("sus_mount: unique-id table full at %d. The newest marked mounts stay visible to listmount/statmount. Raise SUS_MOUNT_UNIQ_MAX\n",
                     SUS_MOUNT_UNIQ_MAX);
         goto out;
@@ -1682,7 +1682,7 @@ static int sus_mount_show_pre(struct kprobe *kp, struct pt_regs *regs)
         sus_mount_idmap_drop((int)r->mnt_id);
         /* mount_dbg: say why - the id, s_dev, root dentry and source are exactly
          * what sus_mount_is_ours() compared. */
-        if (mount_dbg && atomic_inc_return(&n_dbg_logged) <= 40)
+        if (mount_dbg && (unsigned int)atomic_inc_return(&n_dbg_logged) <= 40u)
             SUSFS_LOGI("sus_mount: hook: NOT ours id=%d s_dev=%u root=%px devname=%s\n",
                     r->mnt_id, (unsigned int)r->mnt.mnt_sb->s_dev,
                     r->mnt.mnt_root, r->mnt_devname ? r->mnt_devname : "none");
