@@ -708,6 +708,114 @@ class CreateAbsentPath(unittest.TestCase):
         self.assertRegex(text, r"return rc == -ENOENT && create_absent_hidden\(dfd, path\);")
         self.assertRegex(text, r"if \(!sus_path_pending_present\(\)\)\s*\n\s*return false;")
 
+LSM_SCAN_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Simulated kernel memory: reads outside the arena fail, as copy_from_kernel_nofault() would. */
+static void *arena[64];
+
+static bool ksu_lsm_kptr_plausible(const void *p)
+{
+    return p != NULL;
+}
+
+static int ksu_lsm_read_ptr(const void *addr, void *out)
+{
+    const char *a = addr;
+
+    memset(out, 0, sizeof(void *));
+    if (a < (const char *)arena || a + sizeof(void *) > (const char *)(arena + 64))
+        return -1;
+    memcpy(out, a, sizeof(void *));
+    return 0;
+}
+
+#include "scan_fns.inc"
+
+static int fails;
+static void check(const char *label, int ok)
+{
+    if (!ok) {
+        fails++;
+        printf("FAIL %s\n", label);
+    }
+}
+
+int main(void)
+{
+    void **head = &arena[0];            /* the list we look for */
+    void **other = &arena[1];           /* another hook's list head */
+    void **e1 = &arena[8];              /* next, pprev, head, fn */
+    void **e2 = &arena[16];
+    void **decoy = &arena[24];          /* words that look like pointers but name no head */
+    void *fn = &arena[60], *unknown = &arena[61];
+
+    e1[0] = e2; e1[1] = head; e1[2] = head; e1[3] = fn;
+    e2[0] = NULL; e2[1] = &e1[0]; e2[2] = head; e2[3] = unknown;
+    decoy[0] = &arena[40]; decoy[1] = &arena[41]; decoy[2] = &arena[42];
+
+    check("an entry belongs to the list it names", ksu_lsm_entry_belongs(head, e1));
+    check("an entry does not belong to another list", !ksu_lsm_entry_belongs(other, e1));
+    check("a word that names no head is not an entry", !ksu_lsm_entry_belongs(head, decoy));
+    check("a read outside the arena is refused", !ksu_lsm_entry_belongs(head, (void *)(uintptr_t)0x1000000018ULL));
+
+    check("the slot holding the target is found", ksu_lsm_entry_slot(e1, fn) == &e1[3]);
+    check("a target the entry lacks gives no slot", ksu_lsm_entry_slot(e1, &arena[50]) == NULL);
+
+    uintptr_t addrs[2] = { (uintptr_t)&arena[50], (uintptr_t)fn };
+    check("an entry holding one of the addresses matches", ksu_lsm_entry_has_fn(e1, addrs, 2));
+    check("an entry holding none of them does not", !ksu_lsm_entry_has_fn(e2, addrs, 2));
+
+    check("the next entry follows the list", ksu_lsm_entry_next(head, e1) == e2);
+    check("a word outside the arena ends the walk", ksu_lsm_entry_next(head, (void *)(uintptr_t)0x1000000018ULL) == NULL);
+    check("an entry of another list is not followed", ksu_lsm_entry_next(other, e1) == NULL);
+
+    printf("fails=%d\n", fails);
+    return fails;
+}
+"""
+
+
+class LsmHookScan(unittest.TestCase):
+    """The < 6.12 identity scan reads kernel words it did not place. Its helpers are cut from the kernel
+    source and run on simulated memory: an entry counts only when it names the list head back, and a read
+    that fails or a word that names another list ends the walk instead of being followed."""
+
+    result = None
+
+    @classmethod
+    def setUpClass(cls):
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            raise unittest.SkipTest("no C compiler on PATH")
+        text = read("kernel/lsm_hook.c")
+        start = text.index("#define KSU_LSM_ENTRY_WORDS")
+        end = text.index("/* Find the list head for @hook by IDENTITY")
+        tmp = tempfile.mkdtemp(prefix="susfs_lsm_")
+        cls.addClassCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "scan_fns.inc"), "w", encoding="utf-8") as f:
+            # An address is a pointer-sized integer; unsigned long is 32 bits on a Windows host.
+            f.write(text[start:end].replace("unsigned long", "uintptr_t"))
+        with open(os.path.join(tmp, "h.c"), "w", encoding="utf-8") as f:
+            f.write(LSM_SCAN_HARNESS)
+        exe = os.path.join(tmp, "h.exe")
+        subprocess.run([gcc, "-O1", "-Wall", "-I", tmp, "-o", exe, os.path.join(tmp, "h.c")], check=True)
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        cls.raw = proc.stdout.strip()
+        cls.result = dict(re.findall(r"(\w+)=(-?\d+)", proc.stdout))
+
+    def test_helpers_accept_only_entries_that_name_the_head(self):
+        self.assertEqual(self.result.get("fails"), "0", self.raw)
+
+    def test_the_scan_is_not_bounded_by_the_member_count(self):
+        text = strip_comments(read("kernel/lsm_hook.c"))
+        self.assertNotIn("sizeof(struct security_hook_heads)", text)
+        self.assertRegex(text, r"miss_run < KSU_LSM_EMPTY_RUN_STOP")
+
+
 class SusPathInodeReuse(unittest.TestCase):
     """sus_path's identity-fallback match (same dev+ino, a different inode object than the one the
     rule pinned) confirms i_generation, so an inode number reclaimed by a new file in the same
