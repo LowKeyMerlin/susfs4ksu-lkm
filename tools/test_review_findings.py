@@ -936,6 +936,27 @@ class HideNames(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
 
 
+class CmdlinePublish(unittest.TestCase):
+    """saved_boot_config can sit in read-only memory (__ro_after_init), where a plain store is a permission
+    fault (upstream 2def410, a 5.15 device). Every write goes through ksu_patch_text(), and a string that
+    could not be published is freed while one that could not be taken back is not."""
+
+    def test_the_pointer_is_only_written_through_the_text_patcher(self):
+        text = strip_comments(read("kernel/spoof_cmdline.c"))
+        self.assertNotRegex(text, r"\bsaved_boot_config\s*=[^=]")
+        body = re.search(r"static int spoof_publish\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertIn("ksu_patch_text(&saved_boot_config, &value, sizeof(value), 0)", body)
+
+    def test_a_failed_publish_frees_only_the_unpublished_string(self):
+        text = strip_comments(read("kernel/spoof_cmdline.c"))
+        setter = re.search(r"static int spoof_set\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertRegex(setter, r"rc = spoof_publish\(dup\);\s*\n\s*if \(rc\) \{\s*\n\s*mutex_unlock\(&spoof_lock\);\s*\n\s*kfree\(dup\);")
+        # The previous string is retired only after the new one is live.
+        self.assertLess(setter.index("spoof_publish(dup)"), setter.index("spoof_retire(fake_boot_config)"))
+        exit_fn = re.search(r"void susfs_spoof_cmdline_exit\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertRegex(exit_fn, r"if \(spoof_publish\(orig_boot_config\)\)")
+
+
 class SusPathReregister(unittest.TestCase):
     """Registering a path again after its inode changed must retire the old rule. Kept, it pinned the old
     inode and filled the table until -ENOSPC (upstream bdfbee9, seen on /proc/sys/net/*/conf/*). The boot

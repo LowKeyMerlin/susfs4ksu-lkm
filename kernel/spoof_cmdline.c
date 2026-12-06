@@ -13,6 +13,7 @@
 #include "susfs_abi.h"
 #include "susfs_log.h"
 #include "susfs.h"	/* susfs_abi_path_ok */
+#include "patch_memory.h"
 
 /* unexported static var; ksud insmod relocates it via kallsyms */
 extern char *saved_boot_config;
@@ -79,10 +80,18 @@ static void spoof_retire(char *s)
 	list_add_tail(&r->list, &retired_strs);
 }
 
+/* saved_boot_config is __ro_after_init on some kernels, where a plain store faults. The fixmap write
+ * the text patcher uses does not need a writable page. Returns 0 or a negative errno. */
+static int spoof_publish(char *value)
+{
+	return ksu_patch_text(&saved_boot_config, &value, sizeof(value), 0);
+}
+
 /* Allocate first, publish second.  Returns 0 or a negative errno. */
 static int spoof_set(const char *fake)
 {
 	char *dup;
+	int rc;
 
 	dup = kstrdup(fake, GFP_KERNEL);
 	if (!dup)
@@ -91,11 +100,17 @@ static int spoof_set(const char *fake)
 	mutex_lock(&spoof_lock);
 	if (!spoof_active)
 		orig_boot_config = saved_boot_config;
-	else
+	rc = spoof_publish(dup);
+	if (rc) {
+		/* Never published, so it is safe to free, and the previous string stays live. */
+		mutex_unlock(&spoof_lock);
+		kfree(dup);
+		return rc;
+	}
+	if (spoof_active)
 		spoof_retire(fake_boot_config);
 
 	fake_boot_config = dup;
-	saved_boot_config = dup;
 	spoof_active = true;
 	mutex_unlock(&spoof_lock);
 
@@ -127,10 +142,14 @@ void susfs_spoof_cmdline_exit(void)
 
 	mutex_lock(&spoof_lock);
 	if (spoof_active) {
-		saved_boot_config = orig_boot_config;
+		if (spoof_publish(orig_boot_config)) {
+			/* The fake string is still published: leak it rather than free what a reader can hold. */
+			pr_warn("spoof_cmdline: could not restore saved_boot_config, the fake string stays\n");
+		} else {
+			live = fake_boot_config;
+		}
 		spoof_active = false;
 		orig_boot_config = NULL;
-		live = fake_boot_config;
 	}
 	fake_boot_config = NULL;
 	if (live)
