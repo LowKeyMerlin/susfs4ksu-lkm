@@ -23,6 +23,7 @@
 #include "symbol_resolver.h"	/* find_kernel_symbol_exact (kallsyms_op) */
 #include "susfs_kprobe.h"	/* susfs_kp_forget_addr: a probe struct must be usable twice */
 #include "ksu_allow_gate.h"	/* the control-node gate is su's own */
+#include "susfs_hide_names.h"
 
 /* ---- hide_modules: filter other kernel modules out of /proc/modules ----
  * /proc/modules is world-readable (0444) and lists every loaded module, so a checker that greps it sees the whole set
@@ -532,6 +533,25 @@ static const char *const hide_prefixes[] = {
 	"getenforce", "setenforce", "is_zygote",
 };
 
+/* hide_names[] is sorted by strcmp(), which the binary search relies on. */
+static bool hide_names_listed(const char *name)
+{
+	int lo = 0, hi = ARRAY_SIZE(hide_names) - 1;
+
+	while (lo <= hi) {
+		int mid = lo + (hi - lo) / 2;
+		int cmp = strcmp(name, hide_names[mid]);
+
+		if (!cmp)
+			return true;
+		if (cmp < 0)
+			hi = mid - 1;
+		else
+			lo = mid + 1;
+	}
+	return false;
+}
+
 static bool name_should_hide(const char *name)
 {
 	int i;
@@ -546,7 +566,7 @@ static bool name_should_hide(const char *name)
 	if (strstr(name, "ksu") || strstr(name, "susfs"))
 		return true;
 
-	return false;
+	return hide_names_listed(name);
 }
 
 static atomic_t hide_hit_count = ATOMIC_INIT(0);

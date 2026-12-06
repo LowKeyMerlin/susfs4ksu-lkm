@@ -851,6 +851,91 @@ class UnsignedCounters(unittest.TestCase):
         self.assertRegex(body.group(0), r"slot = \(unsigned int\)atomic_inc_return\(&kstat_unlisted_next\) - 1;")
 
 
+HIDE_NAMES_HARNESS = r"""
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
+#include "susfs_hide_names.h"
+#include "listed_fn.inc"
+
+int main(void)
+{
+    int fails = 0;
+    size_t i;
+    char probe[128];
+
+    for (i = 0; i < ARRAY_SIZE(hide_names); i++) {
+        if (!hide_names_listed(hide_names[i])) {
+            printf("FAIL listed %s\n", hide_names[i]);
+            fails++;
+        }
+        /* Whole names only: a longer or a shorter name is not a hit. */
+        snprintf(probe, sizeof(probe), "%sx", hide_names[i]);
+        if (hide_names_listed(probe)) {
+            printf("FAIL longer %s\n", probe);
+            fails++;
+        }
+        if (strlen(hide_names[i]) > 1) {
+            snprintf(probe, sizeof(probe), "%.*s", (int)strlen(hide_names[i]) - 1, hide_names[i]);
+            if (hide_names_listed(probe) && !strcmp(probe, hide_names[i])) {
+                printf("FAIL shorter %s\n", probe);
+                fails++;
+            }
+        }
+    }
+    if (hide_names_listed("") || hide_names_listed("schedule") || hide_names_listed("zzzz")) {
+        printf("FAIL unrelated\n");
+        fails++;
+    }
+    printf("fails=%d\n", fails);
+    return fails;
+}
+"""
+
+
+class HideNames(unittest.TestCase):
+    """name_should_hide() also hides KernelSU names that carry neither "ksu" nor "susfs", from a table taken
+    from simonpunk's kernel patches. The lookup is a binary search, so the table has to stay sorted, and a
+    name must match whole."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = read("kernel/susfs_hide_syms.c")
+        m = re.search(r"static bool hide_names_listed\(.*?\n\}\n", text, flags=re.S)
+        if not m:
+            raise AssertionError("hide_names_listed() not found in kernel/susfs_hide_syms.c")
+        cls.listed = m.group(0)
+        cls.names = re.findall(r'^\t"([^"]+)",$', read("kernel/susfs_hide_names.h"), flags=re.M)
+
+    def test_the_table_is_sorted_and_unique(self):
+        self.assertGreater(len(self.names), 100)
+        self.assertEqual(self.names, sorted(set(self.names), key=lambda s: s.encode()))
+
+    def test_no_entry_is_already_covered_by_the_pattern_rules(self):
+        text = read("kernel/susfs_hide_syms.c")
+        prefixes = re.findall(r'"([^"]+)"', re.search(r"hide_prefixes\[\] = \{(.*?)\};", text, flags=re.S).group(1))
+        for name in self.names:
+            self.assertFalse(any(name.startswith(p) for p in prefixes) or "ksu" in name or "susfs" in name, name)
+
+    def test_lookup_matches_whole_names_only(self):
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            self.skipTest("no C compiler on PATH")
+        tmp = tempfile.mkdtemp(prefix="susfs_names_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shutil.copy(os.path.join(SRC, "kernel", "susfs_hide_names.h"), tmp)
+        with open(os.path.join(tmp, "listed_fn.inc"), "w", encoding="utf-8") as f:
+            f.write(self.listed)
+        with open(os.path.join(tmp, "h.c"), "w", encoding="utf-8") as f:
+            f.write(HIDE_NAMES_HARNESS)
+        exe = os.path.join(tmp, "h.exe")
+        subprocess.run([gcc, "-O1", "-Wall", "-I", tmp, "-o", exe, os.path.join(tmp, "h.c")], check=True)
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+
 class SusPathReregister(unittest.TestCase):
     """Registering a path again after its inode changed must retire the old rule. Kept, it pinned the old
     inode and filled the table until -ENOSPC (upstream bdfbee9, seen on /proc/sys/net/*/conf/*). The boot
