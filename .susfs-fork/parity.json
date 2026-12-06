@@ -2,13 +2,13 @@
   "about": "Every place the upstream kernel patch calls into SUSFS, and what this module does about it. Sites come from kernel_patches/50_add_susfs_in_gki-*.patch on the stable branches. They are identical on all seven except where a row names a branch. status: implemented, lkm-different (same effect through a hook an LKM can have), ksu-side, not-applicable, declined (considered and deliberately not ported, the note says why), missing (a gap to port, the only status the drift report lists), unreviewed (not checked yet). evidence: static (read from the sources, no test yet) or tested.",
   "reviewed": {
     "level": "hook sites and ABI, plus the kernel_patches commits listed under triaged; older commit contents are not reviewed",
-    "gki-android12-5.10": "6205b1e5",
-    "gki-android13-5.10": "90863ec5",
-    "gki-android13-5.15": "3bd8b451",
-    "gki-android14-5.15": "8479aeeb",
-    "gki-android14-6.1": "795ea7ab",
-    "gki-android15-6.6": "27dd26e1",
-    "gki-android16-6.12": "936738f9"
+    "gki-android12-5.10": "088fd87d",
+    "gki-android13-5.10": "bd01caf9",
+    "gki-android13-5.15": "b6cd638a",
+    "gki-android14-5.15": "55e5a2f2",
+    "gki-android14-6.1": "6d4da32f",
+    "gki-android15-6.6": "58c8f258",
+    "gki-android16-6.12": "eb82180c"
   },
   "sites": [
     {"upstream": "block/ioprio.c susfs_is_priority_uid_filtered", "ours": "patch 0004 priority filter (ioprio_get/ioprio_set)", "status": "implemented", "evidence": "tested"},
@@ -102,6 +102,22 @@
     },
     {
       "commit": "KernelSU: Sync with upstream (6205b1e on 12-5.10 through 936738f on 6.12)",
+      "result": "not applicable: touches only kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch, which the module does not apply."
+    },
+    {
+      "commit": "kernel & KernelSU: Refactor KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS (088fd87 on 12-5.10 through eb82180 on 6.12)",
+      "result": "ported in part. Upstream now removes the symbols while scripts/kallsyms.c builds the table, which a module cannot do, so susfs_hide_syms.c keeps filtering the lines of /proc/kallsyms. The refreshed list is taken: names that carry neither ksu nor susfs (allow_list, do_get_allow_list, sulog_queue and the like) are in kernel/susfs_hide_names.h and matched whole, because upstream's prefix match would hide every symbol starting with a short entry such as g."
+    },
+    {
+      "commit": "kernel: selinux_hide: optimize susfs_av_rule_hash() and susfs_add_sus_avd_allowed_by_type() (d85ed77 on 12-5.10 through 6fad341 on 6.12)",
+      "result": "not applicable: tunes the hash table of the allowed-rule list in fs/susfs.c, which only the selinux_hide refactor uses. The module keeps no such list."
+    },
+    {
+      "commit": "kernel: selinux_hide: store and compare type_value in SUS_TYPE_HLIST (95b86d5 on 12-5.10 through 7e87db4 on 6.12)",
+      "result": "not applicable: fixes collisions in SUS_TYPE_HLIST of the kernel patch's selinux_hide. The module records no sus types."
+    },
+    {
+      "commit": "KernelSU: Sync with upstream (76716bb on 12-5.10 through 012ce5e on 6.12)",
       "result": "not applicable: touches only kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch, which the module does not apply."
     }
   ],
