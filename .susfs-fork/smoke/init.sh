@@ -191,6 +191,18 @@ case $(as_app "mkdir /data/adb/sus_path_dir" 2>&1 1>/dev/null) in
 *) say "sus_path_create_app_visible=other" ;;
 esac
 
+# A path registered again after its file was replaced keeps one rule. The old rule holds the old
+# inode, which the name no longer reaches, so keeping it only fills the table.
+RR=/data/local/tmp/rereg
+mkdir -p $RR
+: >$RR/f
+echo "add $RR/f" >/proc/susfs_path
+rm $RR/f
+: >$RR/f
+echo "add $RR/f" >/proc/susfs_path
+say "sus_path_rereg_rules=$(grep -c "^path=$RR/f " /proc/susfs_path)"
+echo "del $RR/f" >/proc/susfs_path
+
 # open_redirect: a rule with scheme 3 (umounted app) redirects only the app's own read. Root and
 # a cleared rule both answer with the real file.
 mkdir -p /data/local/tmp

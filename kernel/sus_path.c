@@ -322,6 +322,24 @@ static bool sus_path_release_one(struct super_block *sb, const char *path,
     return true;
 }
 
+/* Finish what sus_path_retire_entry() started for entries moved to @doomed: restore the inode's
+ * i_op, drop the reference and free. Process context, no lock held; the mode was restored by
+ * the caller under the lifecycle lock. */
+static void sus_path_free_retired(struct list_head *doomed)
+{
+    struct sus_path_entry *e, *next;
+
+    list_for_each_entry_safe(e, next, doomed, list) {
+        sus_path_iop_restore(e);
+        iput(e->inode);
+        spin_lock(&sus_path_lock);
+        list_del(&e->retiring_list);
+        spin_unlock(&sus_path_lock);
+        wake_up_all(&sus_path_release_wait);
+        kfree(e);
+    }
+}
+
 static bool sus_path_releases_pending(struct super_block *sb)
 {
     struct sus_path_entry *e;
@@ -2661,7 +2679,8 @@ module_param_cb(sus_path_probe, &sus_path_probe_ops, NULL, 0600);
  * path_put() below. */
 static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
 {
-    struct sus_path_entry *cur;
+    struct sus_path_entry *cur, *next;
+    LIST_HEAD(stale);
     int rc = 0;
 
     mutex_lock(&sus_path_lifecycle_lock);
@@ -2677,11 +2696,19 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
         }
     }
     spin_lock(&sus_path_lock);
-    list_for_each_entry(cur, &sus_path_list, list) {
+    list_for_each_entry_safe(cur, next, &sus_path_list, list) {
         if ((e->inode && cur->inode == e->inode) ||
             (!e->inode && !cur->inode && !strcmp(cur->path, e->path))) {
             rc = 1;
             goto out;
+        }
+        /* The same path resolved to another inode: its file was replaced, or the filesystem
+         * (proc_sysctl) hands out a new inode after eviction. The old rule can never match
+         * again and, kept, pins its inode and fills the table until -ENOSPC. */
+        if (e->inode && cur->inode && cur->self_protect == e->self_protect &&
+            !strcmp(cur->path, e->path)) {
+            sus_path_retire_entry(cur, &stale);
+            continue;
         }
         if (merge_pending && e->inode && !cur->inode &&
             !strcmp(cur->path, e->path)) {
@@ -2720,7 +2747,10 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
         atomic_inc(&sus_path_n_pending);
 out:
     spin_unlock(&sus_path_lock);
+    list_for_each_entry(cur, &stale, list)
+        sus_path_restore_mode(cur);
     mutex_unlock(&sus_path_lifecycle_lock);
+    sus_path_free_retired(&stale);
     return rc;
 }
 

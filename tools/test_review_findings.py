@@ -851,6 +851,26 @@ class UnsignedCounters(unittest.TestCase):
         self.assertRegex(body.group(0), r"slot = \(unsigned int\)atomic_inc_return\(&kstat_unlisted_next\) - 1;")
 
 
+class SusPathReregister(unittest.TestCase):
+    """Registering a path again after its inode changed must retire the old rule. Kept, it pinned the old
+    inode and filled the table until -ENOSPC (upstream bdfbee9, seen on /proc/sys/net/*/conf/*). The boot
+    check is sus_path_rereg_rules in .susfs-fork/smoke."""
+
+    def test_publish_retires_a_same_path_rule_for_another_inode(self):
+        text = strip_comments(read("kernel/sus_path.c"))
+        body = re.search(r"static int sus_path_publish_entry\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertRegex(body, r"list_for_each_entry_safe\(cur, next, &sus_path_list, list\)")
+        # Same class only: an ordinary rule never retires one of the module's own control nodes.
+        self.assertRegex(body, r"cur->self_protect == e->self_protect\s*&&\s*!strcmp\(cur->path, e->path\)")
+        self.assertRegex(body, r"sus_path_retire_entry\(cur, &stale\);")
+        # The mode goes back under the lifecycle lock, the inode is released after it is dropped.
+        self.assertLess(body.index("sus_path_restore_mode(cur)"), body.index("mutex_unlock(&sus_path_lifecycle_lock);\n    sus_path_free_retired"))
+
+    def test_the_boot_check_counts_the_rules(self):
+        self.assertIn('sus_path_rereg_rules=', read(".susfs-fork/smoke/init.sh"))
+        self.assertIn('"sus_path_rereg_rules", "1"', read(".susfs-fork/smoke/check.py"))
+
+
 class SusPathInodeReuse(unittest.TestCase):
     """sus_path's identity-fallback match (same dev+ino, a different inode object than the one the
     rule pinned) confirms i_generation, so an inode number reclaimed by a new file in the same
