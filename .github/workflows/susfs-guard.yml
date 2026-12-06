@@ -52,12 +52,13 @@ jobs:
 
   bootloop-guard:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Four shells at 3 to 4 minutes each: 15 minutes cancelled a run whose tests all passed.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 
       - name: Install busybox and mksh
-        run: sudo apt-get install -y --no-install-recommends busybox-static mksh
+        run: sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 busybox-static mksh
 
       # Android's shell is mksh, so test with it as well as dash, busybox ash and bash.
       - name: Test the guard and the updater under each shell

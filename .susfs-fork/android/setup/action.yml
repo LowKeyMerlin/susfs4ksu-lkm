@@ -10,8 +10,9 @@ runs:
         sudo mkdir -p /usr/share/keyrings
         curl -fsSL https://us-apt.pkg.dev/doc/repo-signing-key.gpg | sudo gpg --dearmor -o /usr/share/keyrings/android-cuttlefish.gpg
         echo "deb [signed-by=/usr/share/keyrings/android-cuttlefish.gpg] https://us-apt.pkg.dev/projects/android-cuttlefish-artifacts android-cuttlefish main" | sudo tee /etc/apt/sources.list.d/android-cuttlefish.list
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq cuttlefish-base libpulse0 > /dev/null
+        # The runner's mirrors return 503 now and then, so every fetch is retried.
+        sudo apt-get update -qq -o Acquire::Retries=5
+        sudo apt-get install -y -qq -o Acquire::Retries=5 cuttlefish-base libpulse0 > /dev/null
         sudo modprobe vhost_vsock || true
         sudo modprobe vhost_net || true
         sudo usermod -aG kvm,cvdnetwork,render "$USER"
