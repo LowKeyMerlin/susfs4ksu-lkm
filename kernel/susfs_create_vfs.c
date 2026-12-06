@@ -91,9 +91,25 @@ bool susfs_create_vfs_takeover_ready(void)
 	return create_takeover_ready;
 }
 
+/* A resolver on the wrong symbol can answer an errno such as 0xFFFFFFFE, which is neither NULL nor
+ * an ERR_PTR on 64 bits. A real filename is a kernel address, and arm64 kernel addresses have the top
+ * bit set. TASK_SIZE_MAX is not defined on every arm64 kernel, so the bit is tested instead. */
+static bool create_kernel_ptr(const void *p)
+{
+	return (long)p < 0;
+}
+
 static __nocfi noinline struct filename *create_getname(const char __user *name)
 {
-	return create_getname_fn(name, 0, NULL);
+	struct filename *ret = create_getname_fn(name, 0, NULL);
+
+	if (IS_ERR(ret))
+		return ret;
+	if (!create_kernel_ptr(ret)) {
+		pr_warn_once("create_gate: getname_flags answered %px, not a filename, so the symbol is the wrong one\n", ret);
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+	return ret;
 }
 
 struct filename *susfs_create_vfs_getname(const char __user *name)
@@ -209,18 +225,35 @@ static int create_join_path(const char *dir, const char *last, size_t last_len,
 #define CREATE_PARENTAT_PUTS_ON_ERROR 0
 #endif
 
+/* A resolver on the wrong symbol can answer success without filling @parent, and the caller would
+ * then use a NULL mount. An empty parent is a failure and the caller keeps the name. */
 static __nocfi noinline int create_parentat(int dfd, struct filename *name, struct path *parent,
 					    struct qstr *last, int *type)
 {
-#if CREATE_PARENTAT_PUTS_ON_ERROR
-	struct filename *ret = ((struct filename *(*)(int, struct filename *, unsigned int,
-						      struct path *, struct qstr *, int *))
-				create_filename_parentat_fn)(dfd, name, 0, parent, last, type);
+	int err;
 
-	return IS_ERR(ret) ? PTR_ERR(ret) : 0;
+	parent->mnt = NULL;
+	parent->dentry = NULL;
+#if CREATE_PARENTAT_PUTS_ON_ERROR
+	{
+		struct filename *ret = ((struct filename *(*)(int, struct filename *, unsigned int,
+							      struct path *, struct qstr *, int *))
+					create_filename_parentat_fn)(dfd, name, 0, parent, last, type);
+
+		if (IS_ERR(ret))
+			return PTR_ERR(ret);
+		err = 0;
+	}
 #else
-	return create_filename_parentat_fn(dfd, name, 0, parent, last, type, NULL);
+	err = create_filename_parentat_fn(dfd, name, 0, parent, last, type, NULL);
+	if (err)
+		return err;
 #endif
+	if (!parent->mnt || !parent->dentry) {
+		pr_warn_once("create_gate: filename_parentat answered success without a parent, so the symbol is the wrong one\n");
+		return -EOPNOTSUPP;
+	}
+	return err;
 }
 
 int __nocfi noinline susfs_create_vfs_absent_path(int dfd, const char __user *pathname,

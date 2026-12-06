@@ -700,7 +700,7 @@ class CreateAbsentPath(unittest.TestCase):
         wrap = re.search(r"static __nocfi noinline int create_parentat\(.*?\n\}\n", text, flags=re.S)
         self.assertIsNotNone(wrap)
         self.assertRegex(wrap.group(0), r"struct filename \*ret = \(\(struct filename \*\(\*\)\(")
-        self.assertRegex(wrap.group(0), r"IS_ERR\(ret\) \? PTR_ERR\(ret\) : 0")
+        self.assertRegex(wrap.group(0), r"if \(IS_ERR\(ret\)\)\s*\n\s*return PTR_ERR\(ret\);")
         absent = re.search(r"susfs_create_vfs_absent_path\(.*?\n\}\n", text, flags=re.S).group(0)
         self.assertRegex(absent, r"if \(!CREATE_PARENTAT_PUTS_ON_ERROR\)\s*\n\s*create_putname\(name\);")
 
@@ -710,6 +710,21 @@ class CreateAbsentPath(unittest.TestCase):
         self.assertEqual(len(re.findall(r"create_filename_parentat_fn\(", text)), 1)
         mkdirat = re.search(r"susfs_create_vfs_mkdirat\(.*?\n\}\n", text, flags=re.S).group(0)
         self.assertRegex(mkdirat, r"err = create_parentat\(dfd, name, &path, &last, &type\);\s*\n\s*if \(err\) \{\s*\n\s*if \(!CREATE_PARENTAT_PUTS_ON_ERROR\)")
+
+    def test_a_resolver_on_the_wrong_symbol_is_refused(self):
+        # Upstream b71a5c3 and a08a2fe: a symbol returning int gave 0xFFFFFFFE as a filename (boot loop on
+        # 6.6) or success without a parent (NULL mount in mnt_want_write on 5.15.220).
+        text = strip_comments(read("kernel/susfs_create_vfs.c"))
+        getname = re.search(r"static __nocfi noinline struct filename \*create_getname\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertRegex(getname, r"if \(!create_kernel_ptr\(ret\)\)")
+        self.assertRegex(getname, r"return ERR_PTR\(-EOPNOTSUPP\);")
+        self.assertRegex(text, r"static bool create_kernel_ptr\(const void \*p\)\s*\n\{\s*\n\s*return \(long\)p < 0;")
+        wrap = re.search(r"static __nocfi noinline int create_parentat\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertRegex(wrap, r"parent->mnt = NULL;\s*\n\s*parent->dentry = NULL;")
+        self.assertRegex(wrap, r"if \(!parent->mnt \|\| !parent->dentry\)")
+        # The empty parent is cleared before the call, so a symbol that writes nothing cannot leave
+        # stale values behind.
+        self.assertLess(wrap.index("parent->mnt = NULL;"), wrap.index("create_filename_parentat_fn"))
 
     def test_only_a_missing_name_is_asked_about_pending_rules(self):
         text = strip_comments(read("kernel/susfs_create_policy.c"))
