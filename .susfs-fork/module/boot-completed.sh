@@ -8,8 +8,4 @@ MODDIR=${0%/*}
 # to follow each change, not run once here.
 
 /system/bin/sh "$MODDIR/hide_mounts.sh" apply
-/system/bin/sh "$MODDIR/selinux_ctx.sh" apply
-ctx_rc=$?
-/system/bin/sh "$MODDIR/policy_text.sh" apply
-policy_rc=$?
-[ "$ctx_rc" = 0 ] && [ "$policy_rc" = 0 ]
+exec /system/bin/sh "$MODDIR/selinux_ctx.sh" apply

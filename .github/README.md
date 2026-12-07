@@ -56,14 +56,6 @@ If the kernel already has SUSFS built in, the module stands by and does not load
 
 To remove it, disable the module in the manager, or run `rmmod susfs_guard_lkm` to unload it immediately.
 
-## Native companion preview
-
-A native Android client and opt-in policy-text backend are under development in
-[companion/](../companion/README.md). Saved context and text-view rules are reapplied
-on successful or already-loaded paths as well as boot completion. The app distinguishes
-saved settings from active runtime rules; it does not need to stay running. The WebUI
-remains a fallback during migration. This is a draft contribution, not a release.
-
 ## WebUI
 
 Open it from the module's entry in the manager. It has three tabs.

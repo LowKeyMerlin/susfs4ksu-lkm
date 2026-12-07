@@ -21,16 +21,12 @@ guard_check || exit 0
 
 # boot-completed can run before a delayed/manual load. Restore saved context
 # settings here too; loading a kernel and applying configuration are separate.
-restore_saved_protection() {
-  for helper in selinux_ctx policy_text; do
-    [ -f "$MODDIR/$helper.sh" ] || continue
-    if [ "$helper" = selinux_ctx ] && [ ! -e "${SUSFS_PROC:-/proc}/susfs_selinux_ctx" ]; then
-      continue
-    fi
-    if ! "$GUARD_SH" "$MODDIR/$helper.sh" apply; then
-      echo "saved $helper rules could not be applied; inspect $helper.sh apply"
-    fi
-  done
+restore_saved_contexts() {
+  [ -e "${SUSFS_PROC:-/proc}/susfs_selinux_ctx" ] || return 0
+  [ -f "$MODDIR/selinux_ctx.sh" ] || return 0
+  if ! "$GUARD_SH" "$MODDIR/selinux_ctx.sh" apply; then
+    echo "saved SELinux context rules could not be applied; inspect selinux_ctx.sh apply"
+  fi
 }
 
 # Never stack a second copy of SUSFS on one that already answers. If the probe cannot run,
@@ -39,7 +35,7 @@ guard_probe
 case $? in
   0)
     echo "SUSFS already answers, nothing to load."
-    restore_saved_protection
+    restore_saved_contexts
     guard_card "Standing by" "SUSFS already answers on this kernel (built in, or loaded earlier)"
     exit 0
     ;;
@@ -81,5 +77,5 @@ if [ "$rc" = 0 ] && [ -d "$GUARD_SYS_MODULE" ]; then
     *) echo "loaded, the probe could not run, leaving it loaded." ;;
   esac
 fi
-[ "$rc" != 0 ] || restore_saved_protection
+[ "$rc" != 0 ] || restore_saved_contexts
 exit "$rc"
