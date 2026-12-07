@@ -37,7 +37,7 @@ OVERLAY = pathlib.Path(__file__).resolve().parent / "module"
 WRAPPER = "load.sh"
 INSTALLER = "customize.sh"
 ADDED = {name: name for name in (
-    "guard.sh", "service.sh", "status.sh", "check.sh", "early.sh", "hide_mounts.sh", "selinux_ctx.sh",
+    "guard.sh", "service.sh", "status.sh", "check.sh", "early.sh", "hide_mounts.sh", "selinux_ctx.sh", "policy_text.sh",
     "boot-completed.sh", "scope.sh", "clients.sh", "capture.sh", "adbd_guard.sh", "recover.sh", "update.sh")}
 LOADER = "load.upstream.sh"
 INSTALLER_UPSTREAM = "customize.upstream.sh"
