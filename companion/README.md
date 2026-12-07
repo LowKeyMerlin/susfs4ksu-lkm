@@ -81,4 +81,8 @@ python3 tools/test_pack_extra.py
 Host tests cover validation, saved-versus-applied reporting, preservation of original
 files and unrelated redirects, missing sources, literal transformations, and guarded
 new/already-loaded restoration. They do not prove kernel acceptance or app UI behavior.
+The generic backend has also been migrated onto an Android 16 zeus device: all three
+redirects registered, saved/applied state matched, the common boot helper reapplied
+successfully, and fresh K PLUS and Paotang launches reached their home activities.
+That does not establish native app control/accessibility behavior or reboot success.
 The existing QEMU/Android matrix and a fresh-device reboot remain release gates.
