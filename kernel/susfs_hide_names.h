@@ -66,6 +66,7 @@ static const char *const hide_names[] = {
 	"default_non_root_profile.0",
 	"default_root_profile",
 	"disable_seccomp",
+	"do_check_fastbootd",
 	"do_check_safemode",
 	"do_disable_escape_to_root",
 	"do_get_allow_list",
@@ -188,6 +189,7 @@ static const char *const hide_names[] = {
 	"sus_path_uid_filter_bitmap",
 	"throne_tracker_mutex",
 	"volumedown_pressed_count",
+	"volumeup_pressed_count",
 };
 
 #endif /* SUSFS_HIDE_NAMES_H */

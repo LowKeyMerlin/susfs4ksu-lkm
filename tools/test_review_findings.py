@@ -928,6 +928,11 @@ class HideNames(unittest.TestCase):
         self.assertGreater(len(self.names), 100)
         self.assertEqual(self.names, sorted(set(self.names), key=lambda s: s.encode()))
 
+    def test_the_fastbootd_pair_is_listed_beside_its_safemode_and_volumedown_siblings(self):
+        # KernelSU-Next defines both (supercall/dispatch.c, runtime/ksud_integration.c); neither name says "ksu".
+        for name in ("do_check_fastbootd", "volumeup_pressed_count", "do_check_safemode", "volumedown_pressed_count"):
+            self.assertIn(name, self.names)
+
     def test_no_entry_is_already_covered_by_the_pattern_rules(self):
         text = read("kernel/susfs_hide_syms.c")
         prefixes = re.findall(r'"([^"]+)"', re.search(r"hide_prefixes\[\] = \{(.*?)\};", text, flags=re.S).group(1))
