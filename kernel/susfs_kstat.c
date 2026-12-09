@@ -444,16 +444,19 @@ static void kstat_table_clear(void)
  * says 254:75.  Armed on the first rule that spoofs ino or dev. */
 
 /* Same buffer edit as the maps name/numbers rewrite in susfs_open_redirect.c: replace the first
- * occurrence of old[] with new[], growing only when the buffer has room. */
-static bool kstat_buf_replace(struct seq_file *m, const char *old, size_t old_len,
+ * occurrence of old[] at or after @from with new[], growing only when the buffer has room.  The
+ * maps caller passes where its own line began: seq_file keeps every earlier line of the read in
+ * the buffer, and a shorter inode number on the same device is the prefix of a longer one, so a
+ * search from the start edited a neighbour and left the real line alone. */
+static bool kstat_buf_replace(struct seq_file *m, size_t from, const char *old, size_t old_len,
 			      const char *new, size_t new_len)
 {
 	char *buf = m->buf;
 	size_t count = m->count, i, pos = 0;
 
-	if (!old_len || !new_len || old_len > count)
+	if (!old_len || !new_len || from > count || old_len > count - from)
 		return false;
-	for (i = 0; i + old_len <= count; i++) {
+	for (i = from; i + old_len <= count; i++) {
 		if (!memcmp(buf + i, old, old_len)) {
 			pos = i;
 			break;
@@ -473,6 +476,7 @@ static bool kstat_buf_replace(struct seq_file *m, const char *old, size_t old_le
 struct kstat_map_args {
 	struct seq_file *m;
 	struct vm_area_struct *vma;
+	size_t start;		/* m->count before show_map_vma() wrote its line */
 };
 
 static atomic_t n_kstat_map_hits = ATOMIC_INIT(0);
@@ -484,6 +488,7 @@ static int kstat_map_vma_entry(struct kretprobe_instance *ri, struct pt_regs *re
 
 	a->m = (struct seq_file *)regs->regs[0];
 	a->vma = (struct vm_area_struct *)regs->regs[1];
+	a->start = susfs_ptr_plausible(a->m) ? a->m->count : 0;
 	return 0;
 }
 
@@ -544,7 +549,7 @@ static int kstat_map_vma_ret(struct kretprobe_instance *ri, struct pt_regs *regs
 		new[new_len++] = ' ';
 
 	if (old_len > 0 && new_len > 0 &&
-	    kstat_buf_replace(m, old, (size_t)old_len, new, (size_t)new_len))
+	    kstat_buf_replace(m, a->start, old, (size_t)old_len, new, (size_t)new_len))
 		atomic_inc(&n_kstat_map_rewrites);
 	return 0;
 }
@@ -724,7 +729,7 @@ static void kstat_fdinfo_self(struct seq_file *m)
 
 	old_len = scnprintf(old, sizeof(old), "mnt_id:\t%lu\nino:\t%lu\n", mnt, ino);
 	new_len = scnprintf(new, sizeof(new), "mnt_id:\t%u\nino:\t%lu\n", new_mnt_id, new_ino);
-	kstat_buf_replace(m, old, old_len, new, new_len);
+	kstat_buf_replace(m, 0, old, old_len, new, new_len);
 }
 
 /* An inotify descriptor lists each watch as
@@ -795,7 +800,7 @@ static void kstat_fdinfo_inotify(struct seq_file *m)
 			  ? (unsigned int)new_decode_dev((u32)snap.spoofed_dev) : (unsigned int)sdev;
 		old_len = scnprintf(old, sizeof(old), "wd:%lx ino:%lx sdev:%x", wd, ino, (unsigned int)sdev);
 		new_len = scnprintf(new, sizeof(new), "wd:%lx ino:%lx sdev:%x", wd, new_ino, new_dev);
-		if (kstat_buf_replace(m, old, old_len, new, new_len))
+		if (kstat_buf_replace(m, 0, old, old_len, new, new_len))
 			pos += new_len - old_len;
 	}
 }

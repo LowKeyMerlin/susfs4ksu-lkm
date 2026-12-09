@@ -1322,6 +1322,107 @@ class RedirectedReadlink(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
 
 
+MAPS_REPLACE_HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include <stdbool.h>
+#define long long long
+struct seq_file { char *buf; size_t size; size_t count; };
+#include "replace_fn.inc"
+
+#define REPLACE(m, from, old, new) FN((m), (from), (old), strlen(old), (new), strlen(new))
+
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); fails++; } } while (0)
+
+static void load(struct seq_file *m, char *store, size_t size, const char *text)
+{
+	memset(store, 0, size);
+	memcpy(store, text, strlen(text));
+	m->buf = store;
+	m->size = size;
+	m->count = strlen(text);
+}
+
+int main(void)
+{
+	static char store[1024];
+	struct seq_file m;
+	/* two lines of one read: a longer inode first, whose digits start with the shorter one's */
+	const char *first = "7f00-7f01 r--p 00000000 fe:30 12345     /data/a\n";
+	const char *second = "7f02-7f03 r--p 00000000 fe:30 1234      /data/b\n";
+	char both[256];
+	size_t start;
+
+	snprintf(both, sizeof(both), "%s%s", first, second);
+	start = strlen(first);
+
+	load(&m, store, sizeof(store), both);
+	CHECK(REPLACE(&m, start, "fe:30 1234", "fe:4b 777 "), "the line's own run is found");
+	CHECK(!strncmp(store, first, strlen(first)), "the earlier line is left alone");
+	CHECK(!strncmp(store + start + 24, "fe:4b 777 ", 10), "the line itself is rewritten in place");
+	CHECK(m.count == strlen(both), "a same-length rewrite keeps the count");
+
+	/* a run that is only in an earlier line is not touched from a later start */
+	load(&m, store, sizeof(store), both);
+	CHECK(!REPLACE(&m, start, "fe:30 12345", "fe:4b 777  "), "a run found only before the start is not edited");
+	CHECK(!strcmp(store, both), "and the buffer is unchanged");
+
+	/* from == 0 keeps the whole-buffer behaviour the fdinfo callers rely on */
+	load(&m, store, sizeof(store), both);
+	CHECK(REPLACE(&m, 0, "fe:30 12345", "fe:4b 777  "), "from 0 searches the whole buffer");
+
+	/* a start past the data, and growth without room, both refuse and change nothing */
+	load(&m, store, sizeof(store), both);
+	CHECK(!REPLACE(&m, m.count + 1, "fe:30", "fe:4b"), "a start past the end is refused");
+	load(&m, store, sizeof(store), both);
+	m.size = m.count;
+	CHECK(!REPLACE(&m, start, "fe:30 1234", "fe:4b 7777777"), "growth without room is refused");
+	CHECK(!strcmp(store, both), "and the buffer is unchanged");
+
+	printf("fails=%d\n", fails);
+	return fails;
+}
+"""
+
+
+class MapsLineRewrite(unittest.TestCase):
+    """seq_file keeps every earlier line of a read in its buffer, and a shorter inode number on the same device
+    is the prefix of a longer one. The maps rewrite searched from the start of the buffer, so it edited an
+    earlier line and left its own alone. It now starts where its line began."""
+
+    FUNCS = (("kernel/susfs_kstat.c", "kstat_buf_replace"), ("kernel/susfs_open_redirect.c", "or_buf_replace"))
+
+    def test_the_rewrite_stays_inside_its_own_line(self):
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            self.skipTest("no C compiler on PATH")
+        for rel, name in self.FUNCS:
+            with self.subTest(name):
+                fn = re.search(r"static bool %s\(.*?\n\}\n" % name, read(rel), flags=re.S)
+                self.assertIsNotNone(fn, name)
+                tmp = tempfile.mkdtemp(prefix="susfs_replace_")
+                self.addCleanup(shutil.rmtree, tmp, True)
+                with open(os.path.join(tmp, "replace_fn.inc"), "w", encoding="utf-8") as f:
+                    f.write(fn.group(0))
+                with open(os.path.join(tmp, "h.c"), "w", encoding="utf-8") as f:
+                    f.write("#define FN %s\n%s" % (name, MAPS_REPLACE_HARNESS))
+                exe = os.path.join(tmp, "h.exe")
+                subprocess.run([gcc, "-O1", "-Wall", "-I", tmp, "-o", exe, os.path.join(tmp, "h.c")], check=True)
+                proc = subprocess.run([exe], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_both_callers_pass_the_line_start_recorded_at_entry(self):
+        for rel in ("kernel/susfs_kstat.c", "kernel/susfs_open_redirect.c"):
+            text = strip_comments(read(rel))
+            self.assertRegex(text, r"a->start = susfs_ptr_plausible\(a->m\) \? a->m->count : 0;", rel)
+        self.assertRegex(strip_comments(read("kernel/susfs_kstat.c")),
+                         r"kstat_buf_replace\(m, a->start, old,")
+        o = strip_comments(read("kernel/susfs_open_redirect.c"))
+        self.assertRegex(o, r"or_buf_replace\(m, a->start, old,")
+        self.assertRegex(o, r"or_buf_replace\(m, a->start, e->redirected_pathname,")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

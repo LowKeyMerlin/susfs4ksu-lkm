@@ -585,6 +585,7 @@ static atomic_t or_rev_maps_names = ATOMIC_INIT(0);	/* the name column */
 struct or_maps_args {
 	struct seq_file *m;
 	struct vm_area_struct *vma;
+	size_t start;		/* m->count before show_map_vma() wrote its line */
 };
 
 static int or_maps_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -593,20 +594,24 @@ static int or_maps_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	a->m = (struct seq_file *)regs->regs[0];
 	a->vma = (struct vm_area_struct *)regs->regs[1];
+	a->start = susfs_ptr_plausible(a->m) ? a->m->count : 0;
 	return 0;
 }
 
-/* Replace the first occurrence of old[0..old_len) in the seq_file buffer with new[0..new_len); growing is allowed as
- * long as the buffer has room, and without room the line is left alone rather than truncated. */
-static bool or_buf_replace(struct seq_file *m, const char *old, size_t old_len,
+/* Replace the first occurrence of old[0..old_len) at or after @from in the seq_file buffer with new[0..new_len);
+ * growing is allowed as long as the buffer has room, and without room the line is left alone rather than truncated.
+ * @from is where the line being rewritten began: seq_file keeps every earlier line of the read in the buffer, and a
+ * shorter inode number on the same device is the prefix of a longer one, so a search from the start edited a
+ * neighbour and left the real line alone. */
+static bool or_buf_replace(struct seq_file *m, size_t from, const char *old, size_t old_len,
 			   const char *new, size_t new_len)
 {
 	char *buf = m->buf;
 	size_t count = m->count, i, pos = 0;
 
-	if (!old_len || !new_len || old_len > count)
+	if (!old_len || !new_len || from > count || old_len > count - from)
 		return false;
-	for (i = 0; i + old_len <= count; i++) {
+	for (i = from; i + old_len <= count; i++) {
 		if (!memcmp(buf + i, old, old_len)) {
 			pos = i;
 			break;
@@ -667,7 +672,7 @@ static int or_maps_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	while (new_len < old_len && new_len < (int)sizeof(new) - 1)
 		new[new_len++] = ' ';
 	if (old_len > 0 && new_len > 0 &&
-	    or_buf_replace(m, old, (size_t)old_len, new, (size_t)new_len))
+	    or_buf_replace(m, a->start, old, (size_t)old_len, new, (size_t)new_len))
 		atomic_inc(&or_rev_maps_rewrites);
 
 	/* The name column as well: show_map_vma() prints it via seq_file_path()/seq_path()/__d_path(), and (see the d_path
@@ -677,7 +682,7 @@ static int or_maps_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		size_t rlen = strlen(e->redirected_pathname);
 		size_t tlen = strlen(e->target_pathname);
 
-		if (or_buf_replace(m, e->redirected_pathname, rlen,
+		if (or_buf_replace(m, a->start, e->redirected_pathname, rlen,
 				   e->target_pathname, tlen))
 			atomic_inc(&or_rev_maps_names);
 	}
