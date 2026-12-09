@@ -52,6 +52,7 @@ static const char *const susfs_self_hide_paths[] = {
     "/proc/susfs_avc_spoof",
     "/proc/susfs_selinux_hide",
     "/proc/susfs_selinux_ctx",
+    "/proc/susfs_selinux_status",
     SUSFS_HIDE_MODULES_NODE,
     SUSFS_HIDE_MOUNTS_NODE,
     /* sus_path's own interface (the rule listing): it goes through the same table it

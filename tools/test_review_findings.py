@@ -1720,6 +1720,32 @@ class KsuWordMatch(unittest.TestCase):
         self.assertNotIn('strstr(name, "ksu")', body)
 
 
+class SelfHiddenNodes(unittest.TestCase):
+    """A control node answers ENOENT to open() for an app, but stat() and readdir() are answered by the
+    filesystem unless sus_path hides the path as well. Every /proc/susfs_* node the module creates has to be
+    in susfs_self_hide_paths[]; /proc/susfs_selinux_status was created and never listed."""
+
+    def test_every_created_node_is_in_the_self_hide_list(self):
+        defines, created = {}, {}
+        for name in sorted(os.listdir(os.path.join(SRC, "kernel"))):
+            if not name.endswith((".c", ".h")):
+                continue
+            text = strip_comments(read("kernel/" + name))
+            for macro, path in re.findall(r'#define\s+(\w+)\s+"(/proc/susfs_\w+)"', text):
+                defines[macro] = path
+            if name.endswith(".c"):
+                for node in re.findall(r'proc_create\w*\(\s*"(susfs_\w+)"', text):
+                    created["/proc/" + node] = name
+        self.assertGreaterEqual(len(created), 12, created)
+        body = re.search(r"susfs_self_hide_paths\[\] = \{(.*?)\};", strip_comments(read("kernel/susfs_main.c")), flags=re.S)
+        self.assertIsNotNone(body)
+        listed = set()
+        for literal, macro in re.findall(r'"(/proc/susfs_\w+)"|\b(\w+_NODE)\b', body.group(1)):
+            listed.add(literal or defines[macro])
+        for path, src in sorted(created.items()):
+            self.assertIn(path, listed, "%s creates %s, which is not in susfs_self_hide_paths[]" % (src, path))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)
