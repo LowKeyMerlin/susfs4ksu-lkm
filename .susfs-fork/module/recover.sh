@@ -40,6 +40,7 @@ recover() {
     guard_card "Standing by" "SUSFS already answers on this kernel (built in, or loaded earlier)"
     result=present
     rc=0
+    guard_restore_saved_lists
     return
   fi
   # shellcheck source=/dev/null
@@ -72,6 +73,7 @@ recover() {
     result=present
     rc=0
   fi
+  [ "$rc" != 0 ] || guard_restore_saved_lists
 }
 
 {

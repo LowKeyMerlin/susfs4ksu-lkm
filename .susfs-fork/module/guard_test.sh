@@ -32,7 +32,7 @@ put() {
 
 # A module directory in the state of a fresh install.
 fresh() {
-  rm -rf "$T/modules" "$T/bin" "$T/props" "$T/pids" "$T/sys" "$T"/probe_rc "$T"/load_rc "$T"/rmmod.log "$T"/reboot.log "$T"/skip
+  rm -rf "$T/modules" "$T/bin" "$T/props" "$T/pids" "$T/sys" "$T"/probe_rc "$T"/load_rc "$T"/rmmod.log "$T"/reboot.log "$T"/skip "$T"/proc "$T"/applied "$T"/apply_rc
   mkdir -p "$M/bin" "$T/bin" "$T/props" "$T/pids" "$T/modules/other_a" "$T/modules/other_b" "$T/modules/with space"
   : >"$T/modules/other_b/disable"
   echo "not a module" >"$T/modules/notes.txt"
@@ -89,6 +89,7 @@ env_setup() {
   export GUARD_DMESG="$T/bin/dmesg" GUARD_EARLY_HOOK="$T/hook"
   export GUARD_SETTLE=0 GUARD_POLL=1 GUARD_BOOT_WAIT=2
   export GUARD_SKIP_FILE="$T/skip" GUARD_REBOOT="$T/bin/reboot" GUARD_PIDOF="$T/bin/pidof"
+  export SUSFS_PROC="$T/proc"
 }
 env_setup
 
@@ -927,6 +928,76 @@ mkdir -p "$T/escape"
 recover
 check "recover ignores a path that leaves the modules directory" '[ -f "$T/escape/disable" ]'
 check "recover still enables the plain names" '[ ! -f "$T/modules/other_a/disable" ]'
+
+# A load after boot-completed.sh ran (recover.sh, or load.sh run by hand) applies the saved lists itself:
+# the loaders the normal boot uses run before the boot completes and never see that case.
+stubs() {
+  mkdir -p "$T/proc"
+  : >"$T/proc/susfs_selinux_ctx"
+  : >"$T/proc/susfs_hide_mounts"
+  for s in selinux_ctx hide_mounts; do
+    put "$M/$s.sh" <<'EOF'
+echo "${0##*/} $1" >>"$T/applied"
+exit "$(cat "$T/apply_rc" 2>/dev/null || echo 0)"
+EOF
+  done
+}
+applied() { grep -qx "$1 apply" "$T/applied" 2>/dev/null; }
+lists() { tripfresh; stubs; }
+lists
+recover
+check "recover with a load reports loaded" '[ "$out" = recovered=loaded ]'
+check "recover applies the context list" 'applied selinux_ctx.sh'
+check "recover applies the mount list" 'applied hide_mounts.sh'
+lists
+echo 0 >"$T/props/sys.boot_completed"
+recover
+check "recover before boot completes applies no list" '[ ! -e "$T/applied" ]'
+check "recover before boot completes still loads" loaded
+lists
+rm "$T/proc/susfs_selinux_ctx"
+recover
+check "recover skips a list whose node is missing" '! applied selinux_ctx.sh'
+check "recover still applies the other list" 'applied hide_mounts.sh'
+lists
+echo 3 >"$T/apply_rc"
+recover
+check "a failed list apply keeps the recover result" '[ "$out" = recovered=loaded ] && [ "$rcode" = 0 ]'
+check "a failed list apply keeps the module loaded" loaded
+check "a failed list apply is not a trip" '! tripped'
+lists
+echo 7 >"$T/load_rc"
+recover
+check "recover with a failed loader applies no list" '[ ! -e "$T/applied" ]'
+lists
+echo 0 >"$T/probe_rc"
+recover
+check "recover with SUSFS already answering loads nothing" '! loaded'
+check "recover with SUSFS already answering applies both lists" 'applied selinux_ctx.sh && applied hide_mounts.sh'
+
+# load.sh run after the boot completed, by hand or by a loader outside this module.
+fresh
+stubs
+load
+check "a late load.sh loads the module" loaded
+check "a late load.sh applies both lists" 'applied selinux_ctx.sh && applied hide_mounts.sh'
+fresh
+stubs
+echo 0 >"$T/props/sys.boot_completed"
+load
+check "load.sh before the boot completes applies no list" '[ ! -e "$T/applied" ]'
+check "load.sh before the boot completes still loads" loaded
+fresh
+stubs
+echo 0 >"$T/probe_rc"
+load
+check "a late load.sh with SUSFS already answering loads nothing" '! loaded'
+check "a late load.sh with SUSFS already answering applies both lists" 'applied selinux_ctx.sh && applied hide_mounts.sh'
+fresh
+stubs
+echo 7 >"$T/load_rc"
+load
+check "a late load.sh with a failed loader applies no list" '[ ! -e "$T/applied" ]'
 
 echo "guard_test ($SH): $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

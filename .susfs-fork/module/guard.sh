@@ -255,6 +255,23 @@ guard_trip() {
   sync
 }
 
+# boot-completed.sh pushes the saved SELinux-context and hidden-mount lists to the module once per boot.
+# A module that is loaded after it ran (recover.sh, a load.sh run by hand, a loader outside this module)
+# would stay without them until the next reboot, so the loaders apply them once the boot has completed.
+# Before that boot-completed.sh is still to come and stays the only caller: other modules have not
+# mounted their files yet. A list whose node is missing is skipped, and a failed apply is logged
+# without undoing the load. Applying is idempotent, it adds only what the kernel does not hold.
+guard_apply_saved_list() {
+  [ -e "${SUSFS_PROC:-/proc}/$1" ] && [ -f "$MODDIR/$2" ] || return 0
+  "$GUARD_SH" "$MODDIR/$2" apply || guard_log "$2 apply failed, the load stays"
+}
+
+guard_restore_saved_lists() {
+  [ "$(getprop sys.boot_completed)" = 1 ] || return 0
+  guard_apply_saved_list susfs_selinux_ctx selinux_ctx.sh
+  guard_apply_saved_list susfs_hide_mounts hide_mounts.sh
+}
+
 # Undo guard_trip: enable the modules it disabled (the ones listed in guard.disabled, nothing else),
 # this module too, and drop the trip record and counters. Does not load or arm anything.
 guard_untrip() {

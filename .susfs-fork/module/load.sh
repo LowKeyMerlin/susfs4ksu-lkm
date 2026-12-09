@@ -25,6 +25,7 @@ guard_probe
 case $? in
   0)
     echo "SUSFS already answers, nothing to load."
+    guard_restore_saved_lists
     guard_card "Standing by" "SUSFS already answers on this kernel (built in, or loaded earlier)"
     exit 0
     ;;
@@ -66,4 +67,5 @@ if [ "$rc" = 0 ] && [ -d "$GUARD_SYS_MODULE" ]; then
     *) echo "loaded, the probe could not run, leaving it loaded." ;;
   esac
 fi
+[ "$rc" != 0 ] || guard_restore_saved_lists
 exit "$rc"
