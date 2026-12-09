@@ -2,13 +2,13 @@
   "about": "Every place the upstream kernel patch calls into SUSFS, and what this module does about it. Sites come from kernel_patches/50_add_susfs_in_gki-*.patch on the stable branches. They are identical on all seven except where a row names a branch. status: implemented, lkm-different (same effect through a hook an LKM can have), ksu-side, not-applicable, declined (considered and deliberately not ported, the note says why), missing (a gap to port, the only status the drift report lists), unreviewed (not checked yet). evidence: static (read from the sources, no test yet) or tested.",
   "reviewed": {
     "level": "hook sites and ABI, plus the kernel_patches commits listed under triaged; older commit contents are not reviewed",
-    "gki-android12-5.10": "088fd87d",
-    "gki-android13-5.10": "bd01caf9",
-    "gki-android13-5.15": "b6cd638a",
-    "gki-android14-5.15": "55e5a2f2",
-    "gki-android14-6.1": "6d4da32f",
-    "gki-android15-6.6": "58c8f258",
-    "gki-android16-6.12": "eb82180c"
+    "gki-android12-5.10": "b171b24b",
+    "gki-android13-5.10": "787b6b6c",
+    "gki-android13-5.15": "5ce1171a",
+    "gki-android14-5.15": "bb8ec39b",
+    "gki-android14-6.1": "84b95fd9",
+    "gki-android15-6.6": "d04eb3ae",
+    "gki-android16-6.12": "13815a70"
   },
   "sites": [
     {"upstream": "block/ioprio.c susfs_is_priority_uid_filtered", "ours": "patch 0004 priority filter (ioprio_get/ioprio_set)", "status": "implemented", "evidence": "tested"},
@@ -165,6 +165,26 @@
     {
       "commit": "KernelSU: Sync with upstream, Bump version to 2.4.0 (and its revert)",
       "result": "the KernelSU syncs are not applicable, they touch only the KernelSU patch. The version string is v2.4.0 now that the command set matches."
+    },
+    {
+      "commit": "kernel: symbol_hide: update symbol list (5c126c2 on 12-5.10 through a8ec88c on 6.12)",
+      "result": "ported. The five names that were not in kernel/susfs_hide_names.h are there now: do_check_fastbootd and volumeup_pressed_count were added, and ksu_is_fastbootd_requested, susfs_bootconfig_fake_list and susfs_fake_bootconfig_value were already covered by the ksu_ and susfs_ prefix rules. The two names it moves inside the list change nothing here, the table is sorted."
+    },
+    {
+      "commit": "kernel: symbol_hide: Fix mistakenly hiding legit symbols (dd96013 on 12-5.10 through 2f1260c on 6.12)",
+      "result": "not applicable: the kernel patch's build-time matcher in scripts/kallsyms.c went from strncmp to strcmp on its list. kernel/susfs_hide_names.h is already matched whole (strcmp, binary search). The module's own prefix rules are a separate list and name_has_ksu_word() keeps the ksu match to word starts."
+    },
+    {
+      "commit": "KernelSU: sucompat: Fix cred leak in ksu_handle_execveat_init() (b171b24 on 12-5.10 through 13815a7 on 6.12)",
+      "result": "not applicable: touches only kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch, which the module does not apply."
+    },
+    {
+      "commit": "KernelSU: Sync with upstream (f71782b on 12-5.10 through ae15e0f on 6.12)",
+      "result": "not applicable: touches only kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch, which the module does not apply."
+    },
+    {
+      "commit": "kernel: scripts/kallsyms: Declare p in is_ignored_symbol (39ca39c on 15-6.6, 3bf6bbb on 16-6.12)",
+      "result": "not applicable: a variable declaration fix in the kernel patch's build script."
     }
   ]
 }
