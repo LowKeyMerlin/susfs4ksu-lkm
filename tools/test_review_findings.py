@@ -1640,6 +1640,81 @@ class SusPathFixes(unittest.TestCase):
         self.assertLess(refuse, body.index("sus_path_del_path(arg)"))
 
 
+KSU_WORD_HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include <stdbool.h>
+#include "word_fn.inc"
+
+static int fails;
+static void expect(const char *name, bool want)
+{
+	if (name_has_ksu_word(name) != want) {
+		printf("FAIL: %s should %sbe matched\n", name, want ? "" : "not ");
+		fails++;
+	}
+}
+
+int main(void)
+{
+	/* the tells the substring rule exists for: every one is a word boundary */
+	expect("ksu_handle_execveat", true);
+	expect("ksud_notify", true);
+	expect("__ksu_handler", true);
+	expect("anon_ksu_fops", true);
+	expect("anon_ksu_ioctl.cfi_jt", true);
+	expect("setup_ksu_cred", true);
+	expect("is_task_ksu_domain", true);
+	expect("__cfi_ksu_release", true);
+	expect("x.ksu_y", true);
+	expect("abcksu_x_ksu_y", true);	/* the second occurrence is a word */
+
+	/* kernel symbols that only contain the three letters */
+	expect("skb_checksum", false);
+	expect("__skb_checksum_complete", false);
+	expect("skb_checksum_help", false);
+	expect("crc32_checksum", false);
+	expect("blk_checksum", false);
+	expect("nfs_checksum", false);
+	expect("tcp_v4_checksum", false);
+	expect("cksum", false);
+	expect("", false);
+	expect("ksu", true);
+	expect("k", false);
+
+	printf("fails=%d\n", fails);
+	return fails;
+}
+"""
+
+
+class KsuWordMatch(unittest.TestCase):
+    """name_should_hide() hid every symbol with "ksu" anywhere in its name. skb_checksum has them in the middle of
+    "checksum", so a stock kernel's own entries went missing from /proc/kallsyms. The match is now a word."""
+
+    def test_only_a_word_boundary_counts(self):
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            self.skipTest("no C compiler on PATH")
+        fn = re.search(r"static bool name_has_ksu_word\(.*?\n\}\n", read("kernel/susfs_hide_syms.c"), flags=re.S)
+        self.assertIsNotNone(fn, "name_has_ksu_word() not found")
+        tmp = tempfile.mkdtemp(prefix="susfs_ksuword_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, body in (("word_fn.inc", fn.group(0)), ("h.c", KSU_WORD_HARNESS)):
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        exe = os.path.join(tmp, "h.exe")
+        subprocess.run([gcc, "-O1", "-Wall", "-I", tmp, "-o", exe, os.path.join(tmp, "h.c")], check=True)
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_name_should_hide_uses_the_word_rule(self):
+        text = strip_comments(read("kernel/susfs_hide_syms.c"))
+        body = re.search(r"static bool name_should_hide\(.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertIn("name_has_ksu_word(name)", body)
+        self.assertNotIn('strstr(name, "ksu")', body)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

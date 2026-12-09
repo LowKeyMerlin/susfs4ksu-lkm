@@ -552,6 +552,19 @@ static bool hide_names_listed(const char *name)
 	return false;
 }
 
+/* "ksu" as a word of its own: at the start of the name or after '_' or '.'.  A bare substring match also took
+ * kernel symbols that only contain the letters - skb_checksum is c-h-e-c-KSU-m - so a stock kernel's own entries
+ * were missing from /proc/kallsyms, which is a tell in itself and breaks any tool that resolves them there. */
+static bool name_has_ksu_word(const char *name)
+{
+	const char *p;
+
+	for (p = strstr(name, "ksu"); p; p = strstr(p + 1, "ksu"))
+		if (p == name || p[-1] == '_' || p[-1] == '.')
+			return true;
+	return false;
+}
+
 static bool name_should_hide(const char *name)
 {
 	int i;
@@ -563,7 +576,7 @@ static bool name_should_hide(const char *name)
 	/* Substring form for the names whose prefix differs from the list above.  Measured: with the prefix rules alone a
 	 * 257 -> 7 sweep left anon_ksu_fops, anon_ksu_ioctl(.cfi_jt), anon_ksu_release(.cfi_jt), setup_ksu_cred and
 	 * is_task_ksu_domain visible - each a plain "KernelSU is loaded here" tell in /proc/kallsyms. */
-	if (strstr(name, "ksu") || strstr(name, "susfs"))
+	if (name_has_ksu_word(name) || strstr(name, "susfs"))
 		return true;
 
 	return hide_names_listed(name);
