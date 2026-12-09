@@ -242,9 +242,11 @@ step 4 "Bootloop guard"
 # shellcheck source=/dev/null
 MODDIR=$MODPATH . "$MODPATH/guard.sh"
 scope=all
-if [ "$(cat "/data/adb/modules/$MODULE/guard.scope" 2> /dev/null)" = self ]; then
-  scope=self
-fi
+# A reinstall keeps what was chosen before, including a deliberate none.
+case $(cat "/data/adb/modules/$MODULE/guard.scope" 2> /dev/null) in
+  self) scope=self ;;
+  none) scope=none ;;
+esac
 wrap "  " "  " "If a boot fails the guard disables modules until you enable this one again."
 say "  Vol UP    all modules"
 say "  Vol DOWN  this module only"

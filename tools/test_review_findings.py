@@ -1804,6 +1804,28 @@ class SusPathUnloadDrain(unittest.TestCase):
         self.assertLess(drain, free)
 
 
+class ModuleScriptFixes(unittest.TestCase):
+    """update.sh checks a downloaded zip and then installs it as root, so the zip cannot sit where the shell
+    user can replace it. The installer reads the old guard scope back on a reinstall and dropped none."""
+
+    @staticmethod
+    def code_lines(name):
+        return [l for l in read(name).splitlines() if not l.lstrip().startswith("#")]
+
+    def test_update_files_are_not_in_a_shell_writable_directory(self):
+        lines = self.code_lines(".susfs-fork/module/update.sh")
+        self.assertFalse([l for l in lines if "/data/local/tmp" in l])
+        self.assertIn("ZIP=${UPDATE_ZIP:-$MODDIR/update.zip}", lines)
+        self.assertIn("LIST=${UPDATE_LIST:-$MODDIR/releases.json}", lines)
+
+    def test_reinstall_keeps_a_guard_scope_of_none(self):
+        text = "\n".join(self.code_lines(".susfs-fork/module/customize.sh"))
+        case = re.search(r'case \$\(cat "/data/adb/modules/\$MODULE/guard\.scope".*?esac', text, flags=re.S)
+        self.assertIsNotNone(case, "the scope read-back is gone")
+        self.assertRegex(case.group(0), r"none\) scope=none ;;")
+        self.assertRegex(case.group(0), r"self\) scope=self ;;")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

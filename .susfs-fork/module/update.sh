@@ -12,10 +12,12 @@ MODDIR=${0%/*}
 # own, this script is the only thing here that talks to GitHub.
 RELEASES=${UPDATE_RELEASES:-https://github.com/LowKeyMerlin/susfs4ksu-lkm/releases/download}
 API=${UPDATE_API:-https://api.github.com/repos/LowKeyMerlin/susfs4ksu-lkm/releases?per_page=30}
-LIST=${UPDATE_LIST:-/data/local/tmp/susfs_releases.json}
+# Kept in the module directory, not in /data/local/tmp: the shell user can replace a file there between
+# the checksum and the install, and the install runs as root.
+LIST=${UPDATE_LIST:-$MODDIR/releases.json}
 STATE=${UPDATE_STATE:-$MODDIR/update.state}
 LOG=${UPDATE_LOG:-$MODDIR/update.log}
-ZIP=${UPDATE_ZIP:-/data/local/tmp/susfs_update.zip}
+ZIP=${UPDATE_ZIP:-$MODDIR/update.zip}
 # Held while a run is going. /dev is empty after a boot, so a killed run cannot block the next one.
 LOCK=${UPDATE_LOCK:-/dev/.susfs_update.lock}
 KSUD=${UPDATE_KSUD:-/data/adb/ksud}
