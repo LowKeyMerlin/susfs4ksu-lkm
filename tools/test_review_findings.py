@@ -1423,6 +1423,85 @@ class MapsLineRewrite(unittest.TestCase):
         self.assertRegex(o, r"or_buf_replace\(m, a->start, e->redirected_pathname,")
 
 
+STATX_SEC_HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+/* LP64 as in the kernel: a host where long is 32 bits (Windows) gets the same widths */
+#define long long long
+typedef int64_t s64;
+#define __user
+struct cnt { int uaccess; };
+struct call_state { struct cnt *cnt; };
+static void atomic_inc(int *p) { (*p)++; }
+static unsigned long copy_to_user(void *to, const void *from, unsigned long n) { memcpy(to, from, n); return 0; }
+#include "macro.inc"
+
+static bool put(struct call_state *st, unsigned long sbuf, unsigned int eff, long val)
+{
+	bool rewrote = false;
+
+	STATX_FIELD_S64(0, val, 1u);
+	return rewrote;
+}
+
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); fails++; } } while (0)
+
+int main(void)
+{
+	struct cnt c = { 0 };
+	struct call_state st = { &c };
+	/* a statx_timestamp: __s64 tv_sec, __u32 tv_nsec, __s32 reserved */
+	unsigned char ts[16];
+	s64 got;
+	static const int64_t vals[] = { -1, 0, 1700000000, 4294967295LL, 4294967296LL, 0x7fffffffffffLL, -2208988800LL };
+	size_t i;
+
+	for (i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) {
+		memset(ts, 0xEE, sizeof(ts));	/* the real value is something else entirely */
+		CHECK(put(&st, (unsigned long)ts, 1u, vals[i]), "the field is written");
+		memcpy(&got, ts, sizeof(got));
+		if (got != vals[i])
+			printf("FAIL: seconds %lld read back as %lld\n", (int64_t)vals[i], (int64_t)got), fails++;
+		CHECK(ts[8] == 0xEE && ts[15] == 0xEE, "tv_nsec and the reserved word are left alone");
+	}
+	memset(ts, 0xEE, sizeof(ts));
+	CHECK(!put(&st, (unsigned long)ts, 0u, 5) && ts[0] == 0xEE, "nothing is written when the mask lacks the field");
+
+	printf("fails=%d\n", fails);
+	return fails;
+}
+"""
+
+
+class StatxSeconds(unittest.TestCase):
+    """statx_timestamp.tv_sec is an __s64. The spoofed seconds were stored as 4 bytes, which left the real
+    upper half in place, so a negative second or one of 2^32 or more read back as another number than stat()."""
+
+    def test_seconds_are_stored_as_64_bits(self):
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            self.skipTest("no C compiler on PATH")
+        macro = re.search(r"#define STATX_FIELD_S64\(off, val, mbit\).*?\} while \(0\)\n", read("kernel/susfs_kstat.c"), flags=re.S)
+        self.assertIsNotNone(macro, "STATX_FIELD_S64 not found")
+        tmp = tempfile.mkdtemp(prefix="susfs_statx_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, body in (("macro.inc", macro.group(0)), ("h.c", STATX_SEC_HARNESS)):
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        exe = os.path.join(tmp, "h.exe")
+        subprocess.run([gcc, "-O1", "-Wall", "-I", tmp, "-o", exe, os.path.join(tmp, "h.c")], check=True)
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_every_seconds_field_uses_it(self):
+        text = strip_comments(read("kernel/susfs_kstat.c"))
+        self.assertNotIn("STATX_FIELD_S32", text)
+        self.assertEqual(len(re.findall(r"STATX_FIELD_S64\(o->[acm]time_sec,", text)), 3)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)
