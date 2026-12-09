@@ -47,7 +47,12 @@ GUARD_DISABLED="$MODDIR/guard.disabled"
 # Create this file to keep the module from loading, for instance from recovery or adb.
 : "${GUARD_SKIP_FILE:=/data/adb/susfs_skip}"
 : "${GUARD_SH:=/system/bin/sh}"
-: "${GUARD_MODULES_DIR:=${MODDIR%/*}}"
+# A module being updated runs from modules_update (early-dispatch.sh picks it before the move), but the
+# modules a trip has to disable are the live ones in the sibling directory.
+case ${MODDIR%/*} in
+  */modules_update) : "${GUARD_MODULES_DIR:=${MODDIR%/*/*}/modules}" ;;
+  *) : "${GUARD_MODULES_DIR:=${MODDIR%/*}}" ;;
+esac
 # Volume key prompt of the installer: the tool that reports key events and how long to wait.
 : "${GUARD_GETEVENT:=getevent}"
 : "${GUARD_KEY_WAIT:=10}"
@@ -215,7 +220,7 @@ guard_disable_others() {
   : >"$GUARD_DISABLED"
   for dir in "$GUARD_MODULES_DIR"/*; do
     [ -d "$dir" ] || continue
-    [ "${dir%/}" != "${MODDIR%/}" ] || continue
+    [ "${dir##*/}" != "${MODDIR##*/}" ] || continue
     [ ! -f "$dir/disable" ] || continue
     if : >"$dir/disable" 2>/dev/null; then
       echo "${dir##*/}" >>"$GUARD_DISABLED"

@@ -598,6 +598,19 @@ echo 1 >"$T/probe_rc"
 load
 check "silent module trip disables other modules" '[ -f "$T/modules/other_a/disable" ]'
 
+# A module that runs from modules_update (an update staged for the next boot) has to disable the live
+# modules, not the ones staged beside it, and not the installed copy of itself a second time.
+fresh
+S=$T/modules_update/susfs_guard_lkm
+mkdir -p "$S" "$T/modules_update/staged_other"
+cp "$SRC/guard.sh" "$S/"
+printf 'description=staged\n' >"$S/module.prop"
+( MODDIR=$S; . "$S/guard.sh"; guard_trip staged ) >/dev/null 2>&1
+check "a staged module's trip disables the live modules" '[ -f "$T/modules/other_a/disable" ]'
+check "a staged module's trip leaves the modules staged beside it" '[ ! -f "$T/modules_update/staged_other/disable" ]'
+check "a staged module's trip disables the staged copy" '[ -f "$S/disable" ]'
+check "a staged module's trip does not list itself as disabled" '! grep -q susfs_guard_lkm "$S/guard.disabled"'
+
 # The volume key prompt of the installer.
 key_stub() {
   echo "$1" | put "$T/bin/getevent"
