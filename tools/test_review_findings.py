@@ -1197,6 +1197,131 @@ class CompatSyscallNumbers(unittest.TestCase):
             self.assertEqual(nr, self.AARCH32[sc], "%s: %s" % (name, sc))
 
 
+DPATH_HARNESS = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+/* LP64 as in the kernel: a host where long is 32 bits (Windows) gets the same widths */
+#define long long long
+#define OR_PATH_MAX 256
+#define IS_ERR(p) ((unsigned long)(p) >= (unsigned long)-4095)
+struct kretprobe_instance { union { char data[512]; void *align; }; };
+struct pt_regs { unsigned long regs[31]; };
+/* the kernel's strscpy(): truncates and always terminates, so the pre-fix code can be run as well */
+static long strscpy(char *d, const char *s, size_t n)
+{
+	size_t k = strnlen(s, n);
+
+	if (!n)
+		return -E2BIG;
+	if (k == n)
+		k = n - 1;
+	memcpy(d, s, k);
+	d[k] = '\0';
+	return (long)k;
+}
+#include "dpath_struct.inc"
+#include "dpath_fn.inc"
+
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL: %s\n", msg); fails++; } } while (0)
+
+static int contains(const char *hay, size_t n, const char *needle)
+{
+	size_t k = strlen(needle), i;
+
+	for (i = 0; i + k <= n; i++)
+		if (!memcmp(hay + i, needle, k))
+			return 1;
+	return 0;
+}
+
+/* d_path() output the way the kernel lays it out: the name ends at the last byte of the buffer */
+static char *kernel_d_path(char *tmp, int buflen, const char *real)
+{
+	char *p = tmp + buflen - 1 - strlen(real);
+
+	memset(tmp, 0xAA, (size_t)buflen);
+	memcpy(p, real, strlen(real) + 1);
+	return p;
+}
+
+int main(void)
+{
+	static char tmp[4096];
+	const char *real = "/data/local/tmp/real_secret_path";
+	const char *target = "/system/etc/target";
+	struct kretprobe_instance ri;
+	struct or_dpath_args *a = (struct or_dpath_args *)ri.data;
+	struct pt_regs regs;
+	char *ret;
+	long len;
+
+	/* the readlink case: what do_proc_readlink() copies to the app is ret[0 .. buf + buflen - 1 - ret) */
+	memset(&ri, 0, sizeof(ri));
+	a->buf = tmp;
+	a->buflen = (int)sizeof(tmp);
+	strcpy(a->target, target);
+	regs.regs[0] = (unsigned long)kernel_d_path(tmp, (int)sizeof(tmp), real);
+	or_dpath_ret(&ri, &regs);
+	ret = (char *)regs.regs[0];
+	len = (long)(tmp + sizeof(tmp) - 1 - ret);
+	CHECK(len == (long)strlen(target), "length handed to the caller is the target's, not the buffer's");
+	CHECK(!memcmp(ret, target, strlen(target) + 1), "the caller reads the target name, NUL-terminated");
+	CHECK(!contains(ret, (size_t)len, real), "the real path is not in what is copied out");
+	CHECK(!memchr(ret, 0xAA, (size_t)len), "no stale buffer bytes are in what is copied out");
+
+	/* a name that fills the buffer exactly (n == buflen - 1) still fits, and starts at buf */
+	a->buflen = (int)strlen(target) + 1;
+	regs.regs[0] = (unsigned long)(tmp + 3);
+	or_dpath_ret(&ri, &regs);
+	CHECK((char *)regs.regs[0] == tmp && !strcmp(tmp, target), "a name that exactly fits starts at buf");
+
+	/* one byte short: the name the kernel produced stays untouched */
+	a->buflen = (int)strlen(target);
+	memset(tmp, 0x55, 32);
+	regs.regs[0] = (unsigned long)(tmp + 5);
+	or_dpath_ret(&ri, &regs);
+	CHECK((char *)regs.regs[0] == tmp + 5 && tmp[0] == 0x55 && tmp[20] == 0x55, "a name that does not fit leaves the buffer and the pointer alone");
+
+	/* d_path() failed: the error pointer reaches the caller unchanged */
+	a->buflen = (int)sizeof(tmp);
+	regs.regs[0] = (unsigned long)-ENAMETOOLONG;
+	or_dpath_ret(&ri, &regs);
+	CHECK(regs.regs[0] == (unsigned long)-ENAMETOOLONG, "an error return is kept");
+
+	printf("fails=%d\n", fails);
+	return fails;
+}
+"""
+
+
+class RedirectedReadlink(unittest.TestCase):
+    """readlink(/proc/self/fd/N) on a redirected file: or_dpath_ret() rewrites what d_path() returned. The
+    caller takes the length from the returned pointer to the end of the buffer, so the name has to sit at the
+    end the way d_path() puts it. Written at the start, the app received the target name followed by
+    stale kernel bytes and the real path the rule hides."""
+
+    def test_the_rewritten_name_ends_at_the_buffer_end(self):
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            self.skipTest("no C compiler on PATH")
+        text = read("kernel/susfs_open_redirect.c")
+        fn = re.search(r"static int or_dpath_ret\(.*?\n\}\n", text, flags=re.S)
+        st = re.search(r"struct or_dpath_args \{.*?\n\};\n", text, flags=re.S)
+        self.assertTrue(fn and st, "or_dpath_ret() or struct or_dpath_args not found")
+        tmp = tempfile.mkdtemp(prefix="susfs_dpath_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, body in (("dpath_fn.inc", fn.group(0)), ("dpath_struct.inc", st.group(0)), ("h.c", DPATH_HARNESS)):
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(body)
+        exe = os.path.join(tmp, "h.exe")
+        subprocess.run([gcc, "-O1", "-Wall", "-I", tmp, "-o", exe, os.path.join(tmp, "h.c")], check=True)
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

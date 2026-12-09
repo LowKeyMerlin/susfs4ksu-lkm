@@ -464,22 +464,26 @@ static int or_dpath_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 static int or_dpath_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	const struct or_dpath_args *a = (const struct or_dpath_args *)ri->data;
-	char *ret;
+	char *ret, *end;
+	size_t n;
 
 	if (!a->target[0] || !a->buf || a->buflen <= 0)
 		return 0;
 	ret = (char *)regs->regs[0];
 	if (IS_ERR(ret))
 		return 0;		/* d_path failed: keep the error the caller expects */
-	/* Checked before writing: strscpy() truncates by filling the whole buffer and NUL-terminating
-	 * its last byte, so "it did not fit" would still have destroyed the name the kernel produced.
-	 * A target name that long leaves that name alone instead. */
-	if (strnlen(a->target, (size_t)a->buflen) >= (size_t)a->buflen)
+	/* Checked before writing, so a name that does not fit leaves the one the kernel produced alone. */
+	n = strnlen(a->target, sizeof(a->target));
+	if (n >= (size_t)a->buflen)
 		return 0;
-	strscpy(a->buf, a->target, (size_t)a->buflen);
-	/* d_path() may return a pointer into the middle of the buffer (it trims a leading " (deleted)"); the rewritten name
-	 * starts at buf, so the return value has to move with it or the caller reads from the wrong offset. */
-	regs->regs[0] = (unsigned long)a->buf;
+	/* d_path() builds the name from the END of the buffer, and do_proc_readlink() takes the length as
+	 * buf + buflen - 1 - ret and copies that many bytes from ret.  A name written at the start with ret
+	 * moved to buf made that length the whole buffer: the target, then stale bytes, then the real path
+	 * still sitting in the tail.  So the name goes where d_path() would have put it. */
+	end = a->buf + a->buflen - 1;
+	memcpy(end - n, a->target, n);
+	*end = '\0';
+	regs->regs[0] = (unsigned long)(end - n);
 	return 0;
 }
 
