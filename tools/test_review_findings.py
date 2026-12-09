@@ -1746,6 +1746,28 @@ class SelfHiddenNodes(unittest.TestCase):
             self.assertIn(path, listed, "%s creates %s, which is not in susfs_self_hide_paths[]" % (src, path))
 
 
+class HideSymsReportsFailure(unittest.TestCase):
+    """The layer's feature bit is armed for any init that returns 0. When the kallsyms probe could not be
+    registered the init only logged, returned 0, and the supercall listed the symbol hiding as on while
+    /proc/kallsyms was unfiltered."""
+
+    def test_init_fails_when_the_kallsyms_probe_is_not_armed(self):
+        text = strip_comments(read("kernel/susfs_hide_syms.c"))
+        init = re.search(r"int susfs_hide_syms_init\(void\)\n\{.*?\n\}\n", text, flags=re.S)
+        self.assertIsNotNone(init, "susfs_hide_syms_init() not found")
+        tail = init.group(0).rstrip().splitlines()[-4:]
+        self.assertEqual([l.strip() for l in tail],
+                         ["if (!hide_registered)", "return -ENODEV;", "return 0;", "}"])
+
+    def test_a_failed_init_leaves_the_exit_path_to_the_loader(self):
+        # A non-fatal layer that fails is logged and kept armed, and its exit still runs at unload.
+        main = strip_comments(read("kernel/susfs_main.c"))
+        self.assertRegex(main, r'\{ "hide_syms",\s*susfs_hide_syms_init,\s*susfs_hide_syms_exit,\s*false,')
+        load = re.search(r"static int susfs_load_layer\(.*?\n\}\n", main, flags=re.S).group(0)
+        self.assertRegex(load, r"l->armed = true;")
+        self.assertRegex(load, r"init failed %d - that feature stays off")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

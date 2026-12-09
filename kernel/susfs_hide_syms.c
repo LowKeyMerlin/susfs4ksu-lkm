@@ -886,6 +886,12 @@ int susfs_hide_syms_init(void)
 			(int)susfs_expose_proc, (int)sus_path_lsm_active());
 	}
 
+	/* The feature bit is armed for any init that returns 0, and the supercall then reports the symbol
+	 * hiding as on.  With the kallsyms probe not registered it is not: say so, so the layer is logged as
+	 * failed (the guard card then reads Degraded) instead of advertising what a reader of /proc/kallsyms
+	 * can see is missing.  The modules probe and the control node stay up either way. */
+	if (!hide_registered)
+		return -ENODEV;
 	return 0;
 }
 
