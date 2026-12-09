@@ -1170,6 +1170,33 @@ class SelinuxCtxTimingDefuse(unittest.TestCase):
         self.assertRegex(entry.group(0), r"if \(!ctx_buf_has_hidden_type\(kbuf, n\)\)\s*\n\s*return 1;")
 
 
+class CompatSyscallNumbers(unittest.TestCase):
+    """The 32-bit syscall table has its own numbering (arch/arm/tools/syscall.tbl). A hook that carries the
+    asm-generic number instead lands on an unrelated syscall: 33/34/36/37 are access/nice/sync/kill there, and
+    the create gate patched those instead of mkdirat/mknodat/symlinkat/linkat."""
+
+    AARCH32 = {
+        "open": 5, "stat": 106, "lstat": 107, "fstat": 108, "statfs": 99, "fstatfs": 100,
+        "stat64": 195, "lstat64": 196, "fstat64": 197, "statfs64": 266, "fstatfs64": 267,
+        "getpriority": 96, "setpriority": 97, "ioprio_set": 314, "ioprio_get": 315,
+        "openat": 322, "mkdirat": 323, "mknodat": 324, "linkat": 330, "symlinkat": 331,
+        "fstatat64": 327, "statx": 397, "openat2": 437,
+    }
+
+    def test_every_compat_number_is_the_aarch32_one(self):
+        seen = {}
+        for name in sorted(os.listdir(os.path.join(SRC, "kernel"))):
+            if not name.endswith((".c", ".h")):
+                continue
+            for pat in (r"#define\s+COMPAT_(\w+?)_NR\s+(\d+)", r"#define\s+SUSFS_COMPAT_NR_(\w+)\s+(\d+)"):
+                for sc, nr in re.findall(pat, read("kernel/" + name)):
+                    seen[sc.lower()] = (name, int(nr))
+        self.assertGreaterEqual(len(seen), 20, seen)
+        for sc, (name, nr) in seen.items():
+            self.assertIn(sc, self.AARCH32, "%s: no AArch32 number on record for %s" % (name, sc))
+            self.assertEqual(nr, self.AARCH32[sc], "%s: %s" % (name, sc))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)
