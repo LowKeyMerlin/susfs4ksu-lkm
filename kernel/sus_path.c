@@ -3037,6 +3037,10 @@ void sus_path_exit(void)
     while (sus_path_release_one(NULL, NULL, false))
         ;
     wait_event(sus_path_release_wait, !sus_path_releases_pending(NULL));
+    /* The restore only stops new lookups from reaching a copy. A task that already read i_op is
+     * inside sus_path_inode_readlink(), which walks the same list sus_path_iops_free() empties
+     * and is module text itself, so wait for it before either goes. */
+    susfs_wait_for_readers();
     /* Every entry restored its inode's i_op before dropping the reference (see
      * sus_path_iop_restore()), so nothing points at these copies any more; the copies
      * themselves are ours and go with the module. */

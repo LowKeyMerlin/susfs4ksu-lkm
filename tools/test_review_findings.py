@@ -1790,6 +1790,20 @@ class OpenRedirectInputAndExit(unittest.TestCase):
         self.assertLess(wait, drop)
 
 
+class SusPathUnloadDrain(unittest.TestCase):
+    """The i_op copies are freed at unload. A task that read i_op before the restore is inside
+    sus_path_inode_readlink(), which walks the copy list and is module text, so the free needs a drain first."""
+
+    def test_readers_are_drained_between_the_restore_and_the_free(self):
+        text = strip_comments(read("kernel/sus_path.c"))
+        body = re.search(r"void sus_path_exit\(void\)\n\{.*?\n\}\n", text, flags=re.S).group(0)
+        released = body.index("wait_event(sus_path_release_wait")
+        drain = body.index("susfs_wait_for_readers()")
+        free = body.index("sus_path_iops_free()")
+        self.assertLess(released, drain)
+        self.assertLess(drain, free)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)
