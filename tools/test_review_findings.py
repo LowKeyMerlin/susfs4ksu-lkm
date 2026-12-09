@@ -1600,6 +1600,46 @@ class SusMountFixes(unittest.TestCase):
         self.assertEqual(len(re.findall(r"\breturn\b", after)), 1)
 
 
+def c_function(rel, name):
+    """The text of function `name` in kernel/<rel> (definition, not a declaration), from signature to closing brace."""
+    m = re.search(r"^[A-Za-z_][\w \t\*]*\b%s\([^;{]*\)\n\{.*?\n\}\n" % re.escape(name), read(rel), flags=re.S | re.M)
+    assert m, "%s not found in %s" % (name, rel)
+    return m.group(0)
+
+
+class SusPathFixes(unittest.TestCase):
+    def test_the_i_op_swap_is_armed_only_where_the_live_entry_is_decided(self):
+        publish = strip_comments(c_function("kernel/sus_path.c", "sus_path_publish_entry"))
+        self.assertEqual(len(re.findall(r"sus_path_iop_arm\(", publish)), 2, "the plain add and the merged pending rule")
+        self.assertNotIn("orig_iop", publish, "no hand-over of an arm made elsewhere")
+        for name in ("sus_path_add_hidden_ex", "sus_path_supercall"):
+            body = strip_comments(c_function("kernel/sus_path.c", name))
+            self.assertNotIn("sus_path_iop_arm(", body, name)
+            self.assertNotIn("sus_path_iop_restore(", body, name + ": nothing was armed on its behalf")
+
+    def test_the_arm_runs_inside_the_lifecycle_and_table_locks(self):
+        publish = strip_comments(c_function("kernel/sus_path.c", "sus_path_publish_entry"))
+        lock = publish.index("mutex_lock(&sus_path_lifecycle_lock)")
+        spin = publish.index("spin_lock(&sus_path_lock)")
+        unlock = publish.index("spin_unlock(&sus_path_lock)")
+        for m in re.finditer(r"sus_path_iop_arm\(", publish):
+            self.assertTrue(lock < spin < m.start() < unlock)
+
+    def test_the_lazy_scratch_buffer_has_one_winner(self):
+        body = strip_comments(c_function("kernel/sus_path.c", "sus_path_supercall"))
+        self.assertIn("cmpxchg(&dirent_tmp, NULL, tmp)", body)
+        self.assertNotRegex(body, r"dirent_tmp\s*=\s*kvmalloc")
+        self.assertIn("kvfree(tmp)", body)
+        self.assertRegex(strip_comments(c_function("kernel/sus_path.c", "sus_path_filter")), r"tmp = READ_ONCE\(dirent_tmp\);")
+
+    def test_a_path_longer_than_an_entry_can_hold_is_refused(self):
+        body = strip_comments(c_function("kernel/sus_path.c", "sus_path_command"))
+        refuse = body.index("strlen(arg) >= SUS_PATH_LEN")
+        self.assertRegex(body[refuse:refuse + 80], r"return -ENAMETOOLONG;")
+        self.assertLess(refuse, body.index("sus_path_add_hidden(arg)"))
+        self.assertLess(refuse, body.index("sus_path_del_path(arg)"))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

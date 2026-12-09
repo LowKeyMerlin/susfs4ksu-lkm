@@ -2044,7 +2044,7 @@ static long sus_path_filter(unsigned long buf, long count,
      * filtering" rather than guessing. */
     pagefault_disable();
 
-    tmp = dirent_tmp;
+    tmp = READ_ONCE(dirent_tmp);
     if (!tmp) {
         pagefault_enable();
         spin_unlock(&sus_path_buf_lock);
@@ -2327,6 +2327,11 @@ static int sus_path_command(const char *val, int *removed_out)
             arg++;
         if (!*arg)
             return -EINVAL;
+        /* entry->path holds SUS_PATH_LEN - 1 characters, and a longer name was cut to that: two
+         * different files sharing their first 255 characters then counted as one rule, and adding the
+         * second retired the first (a `del` of either removed both). */
+        if (strlen(arg) >= SUS_PATH_LEN)
+            return -ENAMETOOLONG;
         /* Normalise exactly like sus_path_del_path() does, or `del /proc/susfs_kstat/`
          * would slip past the guard below and remove the module's own protection. */
         {
@@ -2717,13 +2722,9 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
             cur->ino = e->ino;
             cur->generation = e->generation;
             strscpy(cur->name, e->name, sizeof(cur->name));
-            /* e was armed before publish: its inode points at our i_op copy and e->orig_iop
-             * holds the original.  The copy now belongs to cur, so the original must move with
-             * it - otherwise cur->orig_iop stays NULL, the restore on retire is a no-op, and
-             * the inode keeps a pointer into this module after it is unloaded. */
-            cur->orig_iop = e->orig_iop;
-            e->orig_iop = NULL;
             cur->inode = e->inode;
+            if (sus_path_iop_arm(cur))
+                atomic_inc(&n_iop_arm_fail);
             sus_path_filter_add(cur);
             e->inode = NULL;
             atomic_dec(&sus_path_n_pending);
@@ -2741,6 +2742,12 @@ static int sus_path_publish_entry(struct sus_path_entry *e, bool merge_pending)
     if (!e->self_protect)
         sus_path_user_count++;
     if (e->inode) {
+        /* Armed here, under the lock that decides which entry is live.  Armed by the caller before
+         * this point, a second add of the same inode that lost the duplicate check above restored the
+         * original i_op under the rule that had won, and its readlink answered EINVAL where stat
+         * answered ENOENT. */
+        if (sus_path_iop_arm(e))
+            atomic_inc(&n_iop_arm_fail);
         sus_path_filter_add(e);
         sus_path_relax_mode(e);
     } else
@@ -2781,14 +2788,11 @@ static int sus_path_add_hidden_ex(const char *path, bool self_protect)
     e->inode = inode;
     e->self_protect = self_protect;
     ihold(inode);
-    if (sus_path_iop_arm(e))
-        atomic_inc(&n_iop_arm_fail);
     strscpy(e->name, p.dentry->d_name.name, sizeof(e->name));
     sus_path_entry_set_path(e, path);
     INIT_LIST_HEAD(&e->list);
     rc = sus_path_publish_entry(e, false);
     if (rc) {
-        sus_path_iop_restore(e);
         iput(e->inode);
         kfree(e);
     }
@@ -3112,8 +3116,6 @@ void sus_path_supercall(unsigned int cmd, void __user **arg)
         e->generation = (u64)inode->i_generation;
         e->inode = inode;
         ihold(inode);
-        if (sus_path_iop_arm(e))
-            atomic_inc(&n_iop_arm_fail);
         strscpy(e->name, path.dentry->d_name.name, sizeof(e->name));
     }
     sus_path_entry_set_path(e, info.target_pathname);
@@ -3122,10 +3124,8 @@ void sus_path_supercall(unsigned int cmd, void __user **arg)
     INIT_LIST_HEAD(&e->list);
     rc = sus_path_publish_entry(e, true);
     if (rc) {
-        if (e->inode) {
-            sus_path_iop_restore(e);
+        if (e->inode)
             iput(e->inode);
-        }
         kfree(e);
     }
     if (rc < 0) {
@@ -3139,10 +3139,13 @@ void sus_path_supercall(unsigned int cmd, void __user **arg)
         path_put(&path);
         have_path = false;
     }
-    if (!dirent_tmp) {
-        dirent_tmp = kvmalloc(DIRENT_BUF_SIZE, GFP_KERNEL);
-        if (!dirent_tmp)
+    if (!READ_ONCE(dirent_tmp)) {
+        char *tmp = kvmalloc(DIRENT_BUF_SIZE, GFP_KERNEL);
+
+        if (!tmp)
             pr_warn("sus_path: dirent scratch buffer unavailable, listings remain unfiltered\n");
+        else if (cmpxchg(&dirent_tmp, NULL, tmp))
+            kvfree(tmp);	/* two adds raced: the other one's buffer is the one in use */
     }
     sus_path_hooks_arm();
     if (!inode) {
