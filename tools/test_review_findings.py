@@ -1768,6 +1768,28 @@ class HideSymsReportsFailure(unittest.TestCase):
         self.assertRegex(load, r"init failed %d - that feature stays off")
 
 
+class OpenRedirectInputAndExit(unittest.TestCase):
+    """add_open_redirect parsed the scheme with kstrtol and cast it to int, so 4294967297 became scheme 1 and
+    passed the range check. The exit also nulled the table while a reader that had seen a non-zero rule count
+    could still be walking it."""
+
+    def test_scheme_is_parsed_as_an_int(self):
+        text = strip_comments(read("kernel/susfs_open_redirect.c"))
+        write = re.search(r"static ssize_t or_proc_write\([^;{]*\)\n\{.*?\n\}\n", text, flags=re.S).group(0)
+        self.assertIn("kstrtoint(argv[3], 10, &scheme)", write)
+        self.assertNotIn("kstrtol(", write)
+        self.assertNotIn("(int)scheme", write)
+
+    def test_exit_waits_for_readers_before_the_table_goes(self):
+        text = strip_comments(read("kernel/susfs_open_redirect.c"))
+        body = re.search(r"void susfs_open_redirect_exit\(void\)\n\{.*?\n\}\n", text, flags=re.S).group(0)
+        count = body.index("WRITE_ONCE(susfs_open_redirect_rules, 0)")
+        wait = body.index("synchronize_rcu()")
+        drop = body.index("rcu_assign_pointer(or_tbl, NULL)")
+        self.assertLess(count, wait)
+        self.assertLess(wait, drop)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

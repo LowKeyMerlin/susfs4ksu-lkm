@@ -1130,6 +1130,9 @@ void susfs_open_redirect_exit(void)
 	 * kvfree_rcu needs no barrier (see the priority-filter note).  Tolerates a NULL table from a
 	 * failed load. */
 	WRITE_ONCE(susfs_open_redirect_rules, 0);	/* the count the name layer reads; hook is already gone */
+	/* A reader that saw a non-zero count just before the store above may still be walking the table
+	 * (the lookups dereference or_tbl without a NULL check). Wait for it before the pointer goes. */
+	synchronize_rcu();
 	{
 		struct sus_or_table *t = rcu_dereference_protected(or_tbl, true);
 
@@ -1509,7 +1512,7 @@ static ssize_t or_proc_write(struct file *file, const char __user *buf,
 	char cmd[640];
 	char *argv[8];
 	int argc, err;
-	long scheme;
+	int scheme;
 
 	/* Same gate as or_proc_open(): an fd opened before the opener dropped privileges must not become a way in. */
 	if (!susfs_control_visible())
@@ -1529,10 +1532,11 @@ static ssize_t or_proc_write(struct file *file, const char __user *buf,
 	err = -EINVAL;
 
 	if (!strcmp(argv[0], "add_open_redirect") && argc == 4) {
-		if (kstrtol(argv[3], 10, &scheme))
+		/* kstrtoint, not a long cast to int: 4294967297 would wrap to scheme 1 and pass the range check. */
+		if (kstrtoint(argv[3], 10, &scheme))
 			err = -EINVAL;
 		else
-			err = or_add(argv[1], argv[2], (int)scheme);
+			err = or_add(argv[1], argv[2], scheme);
 	} else if (!strcmp(argv[0], "del") && argc == 2) {
 		or_del(argv[1]);
 		err = 0;
