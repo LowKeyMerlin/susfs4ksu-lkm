@@ -1502,6 +1502,104 @@ class StatxSeconds(unittest.TestCase):
         self.assertEqual(len(re.findall(r"STATX_FIELD_S64\(o->[acm]time_sec,", text)), 3)
 
 
+def split_top_level_commas(text):
+    """The comma-separated items of a C argument list, not splitting inside (), [] or a string."""
+    items, depth, cur, in_str = [], 0, [], False
+    for i, ch in enumerate(text):
+        if in_str:
+            cur.append(ch)
+            if ch == '"' and text[i - 1] != "\\":
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            items.append("".join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+class SusMountFixes(unittest.TestCase):
+    @staticmethod
+    def fn(name):
+        m = re.search(r"static (?:int|void|bool) %s\([^;{]*\)\n\{.*?\n\}\n" % name, read("kernel/sus_mount.c"), flags=re.S)
+        assert m, name
+        return m.group(0)
+
+    def stat_show(self, new_kernel):
+        """sus_mount_stat_show() flattened for one kernel side of its 6.12 #if: (labels, args)."""
+        kept, skipping = [], False
+        for line in self.fn("sus_mount_stat_show").splitlines():
+            s = line.strip()
+            if s.startswith("#if"):
+                self.assertIn(">= KERNEL_VERSION(6, 12, 0)", s)
+                skipping = not new_kernel
+            elif s.startswith("#endif"):
+                skipping = False
+            elif s.startswith("#"):
+                self.fail("unhandled directive in sus_mount_stat_show: " + s)
+            elif not skipping:
+                kept.append(line)
+        call = "\n".join(kept)
+        call = call[call.index("scnprintf("):]
+        lits = list(re.finditer(r'"((?:[^"\\]|\\.)*)"', call))
+        fmt = "".join(x.group(1) for x in lits)
+        rest = call[lits[-1].end():].strip().lstrip(",").strip().rstrip("}").strip()
+        self.assertTrue(rest.endswith(");"))
+        args = split_top_level_commas(rest[:-2])
+        labels = [m.group(1) for m in re.finditer(r"(?:(\w+)=)?%(?:l|ll)?[du]", fmt)]
+        return labels, args
+
+    def test_stat_counters_sit_under_their_own_labels(self):
+        for new_kernel in (False, True):
+            labels, args = self.stat_show(new_kernel)
+            self.assertEqual(len(labels), len(args), "format and arguments disagree (6.12+: %s)" % new_kernel)
+            j = labels.index("learned")
+            self.assertEqual(labels[j + 1], "probe")
+            self.assertIn("kr_clone_ns_ok", args[j + 1])
+            if new_kernel:
+                q = labels.index("queued")
+                self.assertIn("n_clone_queued", args[q])
+                self.assertEqual(labels[q + 1], "dropped")
+                self.assertIn("n_clone_dropped", args[q + 1])
+
+    def test_a_marked_mount_is_recorded_for_listmount_again_after_a_reload(self):
+        body = self.fn("sus_mount_scan_ns")
+        branch = re.search(r"if \(\(unsigned int\)r->mnt_id >= SUS_MOUNT_KSU_ID_MIN\) \{(.*?)continue;", body, flags=re.S)
+        self.assertIsNotNone(branch)
+        self.assertRegex(branch.group(1), r"#if LINUX_VERSION_CODE >= KERNEL_VERSION\(6, 12, 0\)\s*\n[^#]*sus_mount_uniq_add\(r->mnt_id_unique\);\s*\n\s*#endif")
+
+    def locked_region(self, body, lock, unlock):
+        self.assertEqual(body.count("mutex_lock(&%s)" % lock), 1)
+        self.assertEqual(body.count("mutex_unlock(&%s)" % lock), 1)
+        region = body[body.index("mutex_lock(&%s)" % lock):body.index("mutex_unlock(&%s)" % lock)]
+        self.assertNotRegex(strip_comments(region), r"\breturn\b", "a return between the lock and its unlock")
+        self.assertNotRegex(strip_comments(region), r"\bgoto\b(?! out;)")
+        return region
+
+    def test_the_scan_driver_runs_one_scan_at_a_time(self):
+        region = self.locked_region(self.fn("sus_mount_mark_ksu_mounts"), "sus_mount_scan_lock", None)
+        self.assertIn("sus_mount_scan_ns(", region)
+
+    def test_list_commands_hold_one_lock_from_read_to_commit(self):
+        body = self.fn("sus_mount_keep_command")
+        region = self.locked_region(body, "sus_mount_keep_cmd_lock", None)
+        self.assertIn("sus_mount_keep_commit(staged, n);", region)
+        self.assertRegex(body, r"out:\n\tmutex_unlock\(&sus_mount_keep_cmd_lock\);")
+        # every early exit after the lock goes through out:, none returns with it held
+        after = strip_comments(body[body.index("mutex_lock(&sus_mount_keep_cmd_lock)"):])
+        self.assertEqual(len(re.findall(r"\breturn\b", after)), 1)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)

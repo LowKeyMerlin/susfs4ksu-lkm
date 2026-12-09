@@ -453,6 +453,17 @@ static bool mount_registered;
  * way. */
 static DEFINE_MUTEX(sus_mount_ctl_lock);
 
+/* One namespace scan at a time.  From 6.12 the walk holds namespace_sem for read only, and the scan reads
+ * a mount's id, sees it unmarked and replaces it: two scans can both read the same old id.  It is then
+ * handed back to the allocator twice (a WARN, or an id another mount already owns) and the loser's new
+ * id is never freed.  The scans come from the enable call, the module's init and every list change,
+ * none of which hold sus_mount_ctl_lock. */
+static DEFINE_MUTEX(sus_mount_scan_lock);
+
+/* A list command reads the prefix list, edits a private copy and commits it.  Two of them at once both
+ * started from the same list and the second commit dropped the first one's edit. */
+static DEFINE_MUTEX(sus_mount_keep_cmd_lock);
+
 /* ---- the same id in the two other places upstream rewrites ----
  *
  * Not enough to skip the mount line: /proc/<pid>/fdinfo/N prints "mnt_id:\t<i>" and statx(2)
@@ -1631,10 +1642,10 @@ static int sus_mount_stat_show(char *buf, const struct kernel_param *kp)
                      sus_mount_idmap_full(),
                      atomic_read(&n_sb_down), (int)kp_sb_down_ok,
                      atomic_read(&n_clone_walks), atomic_read(&n_clone_learned),
+                     (int)kr_clone_ns_ok,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
                      atomic_read(&n_clone_queued), atomic_read(&n_clone_dropped),
 #endif
-                     (int)kr_clone_ns_ok,
                      atomic_read(&n_newmnt_seen), atomic_read(&n_newmnt_recorded),
                      atomic_read(&n_newmnt_pathfail), (int)kr_newmnt_ok,
                      n_mount_keep, atomic_read(&n_keep_rescans),
@@ -1923,6 +1934,7 @@ static int sus_mount_keep_command(const char *val, bool bare_list)
 		return -ENOMEM;
 	}
 
+	mutex_lock(&sus_mount_keep_cmd_lock);
 	strscpy(cmd, val, SUS_MOUNT_KEEP_CMDLINE);
 	for (i = (int)strlen(cmd) - 1; i >= 0 && (cmd[i] == '\n' || cmd[i] == '\r' || cmd[i] == ' '); i--)
 		cmd[i] = '\0';
@@ -2016,6 +2028,7 @@ static int sus_mount_keep_command(const char *val, bool bare_list)
 	SUSFS_LOGI("sus_mount: prefix list set to %d entr(ies)\n", n);
 
 out:
+	mutex_unlock(&sus_mount_keep_cmd_lock);
 	kvfree(staged);
 	kvfree(cmd);
 	return rc;
@@ -2380,6 +2393,13 @@ static int sus_mount_scan_ns(struct mnt_namespace *ns, char *buf, unsigned long 
             n_skipped_marked++;
             sus_mount_idmap_add((int)r->mnt_id, sus_mount_shown_id(r), r->mnt.mnt_sb->s_dev);
             sus_mount_ident_add(r, mount_dbg);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+            /* The unique-id table dies with the module while the mount keeps its id, so after a reload
+             * this branch is the only place the mount is seen again: without this listmount and
+             * statmount return it to a hidden reader while /proc/mounts still hides it.  The add is
+             * idempotent, so a rescan costs one binary search. */
+            sus_mount_uniq_add(r->mnt_id_unique);
+#endif
             continue;
         }
 
@@ -2521,6 +2541,7 @@ static int sus_mount_mark_ksu_mounts(void)
      * than that left the rest unmarked and visible in /proc/mounts, so run passes until the
      * scan reports nothing more to mark - capped, so a namespace that grows under us cannot
      * spin here. */
+    mutex_lock(&sus_mount_scan_lock);
     for (pass = 0; pass < max_passes; pass++) {
         unsigned int seen = 0;
         int n = sus_mount_scan_ns(current->nsproxy->mnt_ns, buf, min, &more, &seen);
@@ -2534,6 +2555,7 @@ static int sus_mount_mark_ksu_mounts(void)
         afford = max(SUS_MOUNT_MAX_SCAN / max(seen, 1u), 1u);
         max_passes = clamp_t(unsigned int, min(want, afford), 1u, SUS_MOUNT_SCAN_PASSES_MAX);
     }
+    mutex_unlock(&sus_mount_scan_lock);
     if (more)
         pr_warn("sus_mount: still more mounts to mark after %u passes of %d (%d marked); raise SUS_MOUNT_MAX_SCAN or SUS_MOUNT_ID_BATCH\n",
                 max_passes, SUS_MOUNT_ID_BATCH, marked);
